@@ -9,7 +9,7 @@
 
 # ─── Strict mode & preferences ──────────────────────────────────────────
 Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
 # ─── Console UTF-8 ──────────────────────────────────────────────────────
@@ -137,6 +137,7 @@ function Say {
 
 function Ask([string]$Prompt) {
     $input = Read-Host $Prompt
+    if ($null -eq $input) { return '' }
     return $input.Trim()
 }
 
@@ -342,14 +343,24 @@ function Find-Python {
 
 function Test-Mutagen {
     if (-not $PY_EXE) { return $false }
-    & $PY_EXE @PY_ARGS -c "import mutagen" 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    $errFile = [IO.Path]::GetTempFileName()
+    $outFile = [IO.Path]::GetTempFileName()
+    $args = $PY_ARGS + @("-c", "import mutagen")
+    $p = Start-Process -FilePath $PY_EXE -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
+    $p.WaitForExit()
+    Remove-Item -Force -ErrorAction SilentlyContinue $errFile, $outFile
+    return ($p.ExitCode -eq 0)
 }
 
 function Test-PyImport([string]$Stmt) {
     if (-not $PY_EXE) { return $false }
-    & $PY_EXE @PY_ARGS -c $Stmt 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
+    $errFile = [IO.Path]::GetTempFileName()
+    $outFile = [IO.Path]::GetTempFileName()
+    $args = $PY_ARGS + @("-c", $Stmt)
+    $p = Start-Process -FilePath $PY_EXE -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
+    $p.WaitForExit()
+    Remove-Item -Force -ErrorAction SilentlyContinue $errFile, $outFile
+    return ($p.ExitCode -eq 0)
 }
 
 function Create-Venv {

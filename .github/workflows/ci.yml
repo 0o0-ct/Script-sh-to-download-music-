@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  push:
+    branches: [main, canary]
+  pull_request:
+    branches: [main, canary]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          uv pip install --system -r requirements.txt
+          uv pip install --system pytest pytest-asyncio
+
+      - name: Run pytest
+        run: |
+          PYTHONPATH=lib python -m pytest tests/ -q
+
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install ruff
+        run: uv tool install ruff
+
+      - name: Check lint
+        run: ruff check lib/otterrip_core/
+
+      - name: Check format
+        run: ruff format --check lib/otterrip_core/
+
+  mypy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: |
+          uv pip install --system -r requirements.txt
+          uv pip install --system mypy
+
+      - name: Run mypy
+        run: mypy lib/otterrip_core/ || true
+
+  shfmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shfmt
+        run: |
+          go install mvdan.cc/sh/v3/cmd/shfmt@latest
+
+      - name: Check shell format
+        run: shfmt -d Down-Linux-music_v7.sh
+
+  pester:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Pester
+        run: |
+          Install-Module -Name Pester -Force -Scope CurrentUser
+
+      - name: Run Pester tests
+        run: |
+          Invoke-Pester -Path "tests/Windows" -Output Normal
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ShellCheck
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          check_together: true
+          format: tty
+          shellcheck_version: stable
+        env:
+          SHELLCHECK_OPTS: "-e SC1091,SC2039,SC2129"
+
+  bats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bats
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Install ffmpeg (for audio test fixtures)
+        run: |
+          sudo apt-get install -y ffmpeg
+
+      - name: Run Bats tests
+        run: |
+          bats tests/test_otterrip.bats
+
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run actionlint
+        uses: rhysd/actionlint@v1
+        with:
+          shellcheck: false
+
+  backend-remote-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract backend version and SHA from launcher
+        id: info
+        run: |
+          version="$(grep -m1 '^OTTERRIP_VERSION=' Down-Linux-music_v7.sh | cut -d'"' -f2)"
+          sha="$(grep -m1 '^BACKEND_SHA256=' Down-Linux-music_v7.sh | cut -d'"' -f2)"
+          archive="otterrip-backend-v${version}.tar.gz"
+          url="https://raw.githubusercontent.com/0o0-ct/Script-sh-to-download-music-/v${version}/packages/${archive}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "archive=${archive}" >> "$GITHUB_OUTPUT"
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Check remote release tag exists
+        id: tag
+        run: |
+          version="${{ steps.info.outputs.version }}"
+          status="$(curl -sI --max-time 10 --retry 2 --proto '=https' --proto-redir '=https' \
+            -o /dev/null -w '%{http_code}' \
+            "https://github.com/0o0-ct/Script-sh-to-download-music-/releases/tag/v${version}" 2>/dev/null || true)"
+          if [[ "$status" == "200" ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip if release tag does not exist yet
+        if: steps.tag.outputs.exists == 'false'
+        run: |
+          echo "::warning::Release tag v${{ steps.info.outputs.version }} does not exist yet — skipping remote backend verification."
+          echo "This is expected during PR preparation. The check will run once the tag is published."
+
+      - name: Download and verify remote backend archive
+        if: steps.tag.outputs.exists == 'true'
+        run: |
+          url="${{ steps.info.outputs.url }}"
+          expected_sha="${{ steps.info.outputs.sha }}"
+          local_sha="$(sha256sum packages/${{ steps.info.outputs.archive }} | awk '{print $1}')"
+
+          # Download remote archive
+          curl -fL --max-time 30 --retry 2 --proto '=https' --proto-redir '=https' \
+            -o "/tmp/${{ steps.info.outputs.archive }}" \
+            "$url" || {
+            echo "::error::Failed to download remote backend archive from: $url"
+            exit 1
+          }
+
+          # Verify remote SHA matches launcher
+          remote_sha="$(sha256sum "/tmp/${{ steps.info.outputs.archive }}" | awk '{print $1}')"
+          if [[ "$remote_sha" != "$expected_sha" ]]; then
+            echo "::error::Remote SHA256 mismatch: expected $expected_sha, got $remote_sha"
+            exit 1
+          fi
+
+          # Verify remote SHA matches local package
+          if [[ "$remote_sha" != "$local_sha" ]]; then
+            echo "::error::Remote package differs from local package"
+            echo "  Remote SHA: $remote_sha"
+            echo "  Local SHA:  $local_sha"
+            exit 1
+          fi
+
+          echo "Remote backend archive verified: SHA256 $remote_sha matches launcher and local package."

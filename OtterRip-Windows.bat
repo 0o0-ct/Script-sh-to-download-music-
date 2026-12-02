@@ -1,7 +1,7 @@
 @echo off
 REM ================================================================
 REM  OtterRip v8.0 - Windows Launcher
-REM  Ejecuta OtterRip-Windows.ps1 con la política de ejecución adecuada
+REM  Run OtterRip-Windows.ps1 with the required execution policy
 REM ================================================================
 
 set "SCRIPT_DIR=%~dp0"
@@ -14,8 +14,8 @@ if not exist "%PS_SCRIPT%" (
     exit /b 1
 )
 
-REM Ejecutar PowerShell con bypass de política de ejecución y modo STA
-REM -NoProfile: no carga perfiles de usuario (más rápido)
+REM Run PowerShell with execution-policy bypass and STA mode
+REM -NoProfile: skips loading user profiles
 REM -ExecutionPolicy Bypass: permite ejecutar scripts sin firmar
 REM -STA: necesario para el selector de carpetas de Windows Forms
 REM -File: ejecuta el archivo .ps1 especificado
@@ -24,7 +24,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%PS_SCRIPT%"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
     echo.
-    echo El script terminó con código de salida %RC%.
-    pause
+    echo PowerShell exited with code %RC%.
 )
+echo.
+echo Press any key to close this window...
+pause >nul
 exit /b %RC%

@@ -16,7 +16,13 @@ set "OTTERRIP_PS1=%TEMP%\otterrip_%RANDOM%%RANDOM%.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$l=[IO.File]::ReadAllLines($env:OTTERRIP_SELF,[Text.Encoding]::UTF8); $n=[Array]::IndexOf($l,'#__OTTERRIP_PS1__'); if($n -lt 0){Write-Host 'No se encontro el bloque PowerShell.'; exit 9}; [IO.File]::WriteAllLines($env:OTTERRIP_PS1,$l[($n+1)..($l.Length-1)],(New-Object Text.UTF8Encoding($true))); & $env:OTTERRIP_PS1; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 del "%OTTERRIP_PS1%" >nul 2>&1
-if not "%RC%"=="0" pause
+if not "%RC%"=="0" (
+    echo.
+    echo PowerShell exited with code %RC%.
+)
+echo.
+echo Press any key to close this window...
+pause >nul
 exit /b %RC%
 #__OTTERRIP_PS1__
 # ═══════════════════════════════════════════════════════════════

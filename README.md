@@ -1,16 +1,28 @@
 # OtterRip
 
-> [!IMPORTANT]
-> Este es el archivo principal del proyecto y el que debes usar para arrancar OtterRip:
-> 
-> [Down-Linux-music_v7.sh](https://github.com/0o0-ct/Script-sh-to-download-music-/blob/main/Down-Linux-music_v7.sh)
-
-OtterRip es un descargador de audio para Linux con letras, cola de descargas,
-recuperación de sesiones y herramientas de biblioteca.
+OtterRip es un descargador de audio con letras. Hay lanzadores diferentes para
+Windows y Linux; elige el correspondiente a tu sistema.
 
 ## Inicio
 
-### ⚠️ Importante: Cómo descargar el programa (paso a paso)
+### Windows 10/11
+
+Descarga el repositorio completo con **Code → Download ZIP** en GitHub y extrae
+la carpeta, o clónalo con Git:
+
+```powershell
+git clone https://github.com/0o0-ct/Script-sh-to-download-music-.git
+cd Script-sh-to-download-music-
+```
+
+Ejecuta **`OtterRip-Windows.bat`** desde la carpeta extraída. Ese es el
+lanzador recomendado para Windows; no descargues solo el `.ps1` ni confundas
+este lanzador con `download-music_v7-windows.bat`, que es una alternativa
+independiente. Se necesita el directorio `lib/` del
+repositorio para las funciones Python. Consulta la
+[guía de Windows](README-Windows.md) para dependencias y solución de problemas.
+
+### Linux
 
 **Si es la primera vez que usas OtterRip**, clona el repositorio completo para
 tener todos los archivos necesarios (script, backend, tests, configuración):
@@ -21,26 +33,18 @@ cd Script-sh-to-download-music-
 chmod +x Down-Linux-music_v7.sh
 ```
 
-**Si ya tienes una copia anterior**, actualiza siempre antes de ejecutar:
+**Si ya tienes una copia anterior**, actualízala antes de ejecutar:
 
 ```bash
 cd Script-sh-to-download-music-
 git pull origin main
 ```
 
-> [!WARNING]
-> **No descargues solo el archivo `Down-Linux-music_v7.sh`** desde GitHub
-> (por ejemplo, con `wget` o descargando el archivo individual). El script
-> necesita el directorio `lib/` junto a él para funcionar correctamente.
-> Si descargas solo el `.sh`, el backend se obtendrá desde Internet, pero
-> cualquier modificación local o trabajo offline no funcionará.
->
-> Si en tu otra PC ves una versión antigua (ej. "v7.2" en el banner),
-> significa que necesitas ejecutar `git pull origin main` para actualizar.
+Si en otra computadora aparece una versión antigua (por ejemplo, `v7.2`),
+actualízala con `git pull origin main`.
 
-### Ejecución
-
-Una vez que tienes el repositorio, ejecuta con Bash 4.4 o superior:
+No descargues solo `Down-Linux-music_v7.sh`: el script necesita el directorio
+`lib/` junto a él para funcionar correctamente. Con Bash 4.4 o superior, ejecuta:
 
 ```bash
 ./Down-Linux-music_v7.sh

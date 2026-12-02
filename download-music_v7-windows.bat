@@ -1,8 +1,9 @@
 @echo off
 setlocal
-title OtterRip v8.0.0
+title OtterRip Windows - lanzador independiente alternativo
 REM ==============================================================
-REM  OtterRip v8.0.0 - archivo .bat de un solo fichero
+REM  Lanzador independiente alternativo de OtterRip para Windows
+REM  Para la version actual, ejecuta OtterRip-Windows.bat
 REM  Este .bat contiene el programa (PowerShell) incrustado debajo
 REM  de la linea marcadora. Al ejecutarlo se extrae a un .ps1
 REM  temporal y se lanza con -STA (necesario para el selector de
@@ -18,10 +19,10 @@ set "RC=%ERRORLEVEL%"
 del "%OTTERRIP_PS1%" >nul 2>&1
 if not "%RC%"=="0" (
     echo.
-    echo PowerShell exited with code %RC%.
+    echo PowerShell termino con codigo de salida %RC%.
 )
 echo.
-echo Press any key to close this window...
+echo Presiona una tecla para cerrar esta ventana...
 pause >nul
 exit /b %RC%
 #__OTTERRIP_PS1__

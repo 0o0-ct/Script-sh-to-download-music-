@@ -24,7 +24,7 @@ try {
 # ─── Version & paths ────────────────────────────────────────────────────
 $script:OTTERRIP_VERSION = '8.0.0'
 $script:SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$script:LIB_DIR = Join-Path $SCRIPT_DIR 'lib\otterrip_core'
+$script:LIB_DIR = Join-Path $SCRIPT_DIR 'lib'
 $script:REQUIREMENTS_FILE = Join-Path $SCRIPT_DIR 'requirements.txt'
 $script:BIN_DIR = Join-Path $SCRIPT_DIR 'bin'
 $script:CONFIG_DIR = Join-Path $env:APPDATA 'OtterRip'
@@ -191,8 +191,11 @@ function Enable-VT {
 function Update-SessionPath {
     $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $u = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (@($m, $u) | Where-Object { $_ }) -join ';'
-    if (Test-Path -LiteralPath $BIN_DIR) { $env:Path = "$BIN_DIR;$env:Path" }
+    $paths = @($m, $u, $env:Path, $BIN_DIR) |
+        ForEach-Object { $_ -split ';' } |
+        Where-Object { $_ } |
+        Select-Object -Unique
+    $env:Path = $paths -join ';'
 }
 
 # ─── Configuration persistence ──────────────────────────────────────────
@@ -258,26 +261,36 @@ function Normalize-Jobs([int]$v) {
     return $v
 }
 
+function Get-DurationMatchFilter {
+    return "duration > $DUR_MIN & duration <= $DUR_MAX"
+}
+
 # ─── Dependency installation ────────────────────────────────────────────
 function Install-Tool {
     param([string]$Cmd, [string]$WingetId, [string]$ScoopName, [string]$ChocoName)
     if ($WingetId -and (Test-Cmd winget)) {
         Say "  {y}⚙{/} Instalando $Cmd via winget..."
-        & winget install -e --id $WingetId --silent --accept-source-agreements --accept-package-agreements 2>&1 | Out-Null
-        Update-SessionPath
-        if (Test-Cmd $Cmd) { return $true }
+        & winget install -e --id $WingetId --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE -eq 0) {
+            Update-SessionPath
+            if (Test-Cmd $Cmd) { return $true }
+        }
     }
     if ($ScoopName -and (Test-Cmd scoop)) {
         Say "  {y}⚙{/} Instalando $Cmd via scoop..."
-        & scoop install $ScoopName 2>&1 | Out-Null
-        Update-SessionPath
-        if (Test-Cmd $Cmd) { return $true }
+        & scoop install $ScoopName
+        if ($LASTEXITCODE -eq 0) {
+            Update-SessionPath
+            if (Test-Cmd $Cmd) { return $true }
+        }
     }
     if ($ChocoName -and (Test-Cmd choco)) {
         Say "  {y}⚙{/} Instalando $Cmd via chocolatey..."
-        & choco install $ChocoName -y 2>&1 | Out-Null
-        Update-SessionPath
-        if (Test-Cmd $Cmd) { return $true }
+        & choco install $ChocoName -y
+        if ($LASTEXITCODE -eq 0) {
+            Update-SessionPath
+            if (Test-Cmd $Cmd) { return $true }
+        }
     }
     return $false
 }
@@ -320,7 +333,9 @@ function Install-YtDlp {
             Say "  {g}✔{/} yt-dlp instalado"
             return $true
         }
-    } catch {}
+    } catch {
+        Say "  {r}✘ Error al descargar yt-dlp: $_{/}"
+    }
     Say "  {r}✘ No se pudo instalar yt-dlp. Instálalo manualmente: winget install yt-dlp.yt-dlp{/}"
     return $false
 }
@@ -331,8 +346,8 @@ function Find-Python {
         $exe = $parts[0]
         $extra = @($parts | Select-Object -Skip 1)
         if (-not (Test-Cmd $exe)) { continue }
-        try { $v = & $exe @extra -c "import sys; print(sys.version_info[0])" 2>$null } catch { $v = $null }
-        if ("$v".Trim() -eq '3') {
+        try { $v = & $exe @extra -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null } catch { $v = $null }
+        if ("$v".Trim() -match '^3\.(\d+)$' -and [int]$Matches[1] -ge 9) {
             $script:PY_EXE = $exe
             $script:PY_ARGS = $extra
             return $true
@@ -342,37 +357,38 @@ function Find-Python {
 }
 
 function Test-Mutagen {
-    if (-not $PY_EXE) { return $false }
-    $errFile = [IO.Path]::GetTempFileName()
-    $outFile = [IO.Path]::GetTempFileName()
-    $args = $PY_ARGS + @("-c", "import mutagen")
-    $p = Start-Process -FilePath $PY_EXE -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
-    $p.WaitForExit()
-    Remove-Item -Force -ErrorAction SilentlyContinue $errFile, $outFile
-    return ($p.ExitCode -eq 0)
+    return (Test-PyImport 'import mutagen')
 }
 
 function Test-PyImport([string]$Stmt) {
     if (-not $PY_EXE) { return $false }
-    $errFile = [IO.Path]::GetTempFileName()
-    $outFile = [IO.Path]::GetTempFileName()
-    $args = $PY_ARGS + @("-c", $Stmt)
-    $p = Start-Process -FilePath $PY_EXE -ArgumentList $args -NoNewWindow -PassThru -RedirectStandardError $errFile -RedirectStandardOutput $outFile
-    $p.WaitForExit()
-    Remove-Item -Force -ErrorAction SilentlyContinue $errFile, $outFile
-    return ($p.ExitCode -eq 0)
+    try {
+        & $PY_EXE @PY_ARGS -c $Stmt 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
 
 function Create-Venv {
     if (-not (Test-Cmd $PY_EXE)) { return $false }
+    $venvPython = Join-Path $VENV_DIR 'Scripts\python.exe'
+    if (Test-Path -LiteralPath $venvPython) {
+        $script:PY_EXE = $venvPython
+        $script:PY_ARGS = @()
+        return $true
+    }
+    if (Test-Path -LiteralPath $VENV_DIR) {
+        Say "  {r}✘ El entorno Python existe, pero está incompleto: $VENV_DIR{/}"
+        return $false
+    }
     Say "  {y}⚙{/} Creando entorno virtual en $VENV_DIR..."
-    if (Test-Path $VENV_DIR) { Remove-Item -Recurse -Force -LiteralPath $VENV_DIR -ErrorAction SilentlyContinue }
-    & $PY_EXE @PY_ARGS -m venv $VENV_DIR 2>&1 | Out-Null
-    if (-not (Test-Path (Join-Path $VENV_DIR 'Scripts\python.exe'))) {
+    & $PY_EXE @PY_ARGS -m venv $VENV_DIR
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
         Say "  {r}✘ Falló la creación del entorno virtual.{/}"
         return $false
     }
-    $script:PY_EXE = Join-Path $VENV_DIR 'Scripts\python.exe'
+    $script:PY_EXE = $venvPython
     $script:PY_ARGS = @()
     return $true
 }
@@ -380,18 +396,15 @@ function Create-Venv {
 function Install-PythonDeps {
     if (-not $PY_EXE) { return $false }
     Say "  {y}⚙{/} Instalando dependencias Python..."
-    try {
-        if ($PY_EXE -like '*\venv\*') {
-            & $PY_EXE -m pip install --disable-pip-version-check --upgrade -r $REQUIREMENTS_FILE 2>&1 | Out-Null
-        } else {
-            & $PY_EXE -m pip install --user --disable-pip-version-check --upgrade -r $REQUIREMENTS_FILE 2>&1 | Out-Null
-        }
-        Say "  {g}✔{/} Dependencias Python instaladas"
-        return $true
-    } catch {
+    $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--upgrade', '-r', $REQUIREMENTS_FILE)
+    if ($PY_EXE -notlike '*\venv\Scripts\python.exe') { $pipArgs += '--user' }
+    & $PY_EXE @PY_ARGS @pipArgs
+    if ($LASTEXITCODE -ne 0) {
         Say "  {r}✘ Falló la instalación de dependencias Python.{/}"
         return $false
     }
+    Say "  {g}✔{/} Dependencias Python instaladas"
+    return $true
 }
 
 function Install-Deps {
@@ -399,13 +412,11 @@ function Install-Deps {
 
     # ffmpeg
     if (-not (Install-Ffmpeg)) {
-        Ask "  Enter para salir" | Out-Null
         exit 1
     }
 
     # yt-dlp
     if (-not (Install-YtDlp)) {
-        Ask "  Enter para salir" | Out-Null
         exit 1
     }
     $script:YTDLP_BIN = (Get-Command yt-dlp -CommandType Application -ErrorAction SilentlyContinue).Source
@@ -417,7 +428,10 @@ function Install-Deps {
             $r = Ask "  ¿Instalar Python con winget? [s/N]"
             if ($r -match '^[sSyY]') {
                 Say "  {y}⚙{/} Instalando Python..."
-                & winget install -e --id Python.Python.3.12 --silent --accept-source-agreements --accept-package-agreements 2>&1 | Out-Null
+                & winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
+                if ($LASTEXITCODE -ne 0) {
+                    Say "  {r}✘ winget terminó con código $LASTEXITCODE.{/}"
+                }
                 Update-SessionPath
                 [void](Find-Python)
             }
@@ -425,57 +439,28 @@ function Install-Deps {
     }
 
     $script:HAS_MUTAGEN = $false
-    if ($PY_EXE) {
-        if (Test-Mutagen) {
-            Say "  {g}✔{/} python-mutagen ya instalado"
-            $script:HAS_MUTAGEN = $true
-        } else {
-            Say "  {y}⚙{/} Instalando mutagen..."
-            & $PY_EXE @PY_ARGS -m pip install --user -q mutagen 2>&1 | Out-Null
-            if (Test-Mutagen) {
-                Say "  {g}✔{/} mutagen instalado"
-                $script:HAS_MUTAGEN = $true
-            } else {
-                Say "  {y}⚠{/} mutagen no disponible"
-            }
-        }
-    }
-
-    # Letras: requests + syncedlyrics
     $script:HAS_LYRICS = $false
     $script:HAS_SYNCED = $false
-    if ($HAS_MUTAGEN) {
-        if (-not (Test-PyImport 'import requests')) {
-            Say "  {y}⚙{/} Instalando requests..."
-            & $PY_EXE @PY_ARGS -m pip install --user -q requests 2>&1 | Out-Null
-        }
-        if (Test-PyImport 'import requests') {
-            Say "  {g}✔{/} python-requests (letras LRCLIB)"
-            $script:HAS_LYRICS = $true
-        } else {
-            Say "  {y}⚠{/} requests no disponible: se omite la búsqueda de letras."
-        }
-        if ($HAS_LYRICS) {
-            if (-not (Test-PyImport 'import syncedlyrics')) {
-                Say "  {y}⚙{/} Instalando syncedlyrics (metabuscador)..."
-                & $PY_EXE @PY_ARGS -m pip install --user -q syncedlyrics 2>&1 | Out-Null
-            }
-            if (Test-PyImport 'import syncedlyrics') {
-                Say "  {g}✔{/} syncedlyrics (Musixmatch / NetEase / Megalobiz)"
-                $script:HAS_SYNCED = $true
-            } else {
-                Say "  {y}⚠{/} syncedlyrics no disponible: solo LRCLIB."
-            }
-        }
-    }
-
-    # librosa (opcional, para auto-alineación)
     $script:HAS_LIBROSA = $false
-    if ($HAS_LYRICS -and $PY_EXE) {
-        if (Test-PyImport 'import librosa') {
-            Say "  {g}✔{/} librosa (auto-alineación de letras)"
-            $script:HAS_LIBROSA = $true
+    if ($PY_EXE) {
+        $requiredImports = 'import mutagen, requests, aiohttp, syncedlyrics, rapidfuzz, yt_dlp, typer, rich'
+        if ((Create-Venv) -and ((Test-PyImport $requiredImports) -or (Install-PythonDeps))) {
+            $script:HAS_MUTAGEN = Test-Mutagen
+            $script:HAS_LYRICS = $HAS_MUTAGEN -and (Test-PyImport 'import requests')
+            $script:HAS_SYNCED = $HAS_LYRICS -and (Test-PyImport 'import syncedlyrics')
+            $script:HAS_LIBROSA = $HAS_LYRICS -and (Test-PyImport 'import librosa')
+            if ($HAS_MUTAGEN) { Say "  {g}✔{/} Metadatos: mutagen disponible" }
+            if ($HAS_LYRICS) { Say "  {g}✔{/} Letras LRCLIB: requests disponible" }
+            else { Say "  {y}⚠{/} Letras no disponibles: faltan mutagen o requests.{/}" }
+            if ($HAS_SYNCED) { Say "  {g}✔{/} syncedlyrics (Multi-Web)" }
+            if ($HAS_LIBROSA) { Say "  {g}✔{/} librosa (auto-alineación de letras)" }
+        } else {
+            Say "  {y}⚠{/} Funciones Python desactivadas; las descargas con yt-dlp seguirán disponibles.{/}"
+            $script:PY_EXE = $null
+            $script:PY_ARGS = @()
         }
+    } else {
+        Say "  {y}⚠{/} Python no disponible; metadatos y letras estarán desactivados.{/}"
     }
 
     Say "`n{g}  Dependencias listas.{/}`n"
@@ -1103,7 +1088,7 @@ function Invoke-DownloadMenu {
             '--parse-metadata', '%(release_year,upload_date>%Y)s:%(meta_date)s',
             '--parse-metadata', '%(genre)s:%(meta_genre)s',
             '--parse-metadata', '%(track_number,playlist_index)s:%(meta_track)s',
-            '--match-filter', 'duration > $DUR_MIN & duration <= $DUR_MAX',
+            '--match-filter', (Get-DurationMatchFilter),
             '--embed-thumbnail', '--convert-thumbnails', 'jpg',
             '--download-archive', $archive
         )
@@ -1425,8 +1410,11 @@ function Show-LyricsMenu {
             '8' {
                 if ($PY_EXE) {
                     Say "  {y}⚙{/} Instalando librosa..."
-                    & $PY_EXE @PY_ARGS -m pip install --user -q librosa 2>&1 | Out-Null
-                    if (Test-PyImport 'import librosa') { $script:HAS_LIBROSA = $true; Say "  {g}✔ librosa instalado{/}" } else { Say "  {r}✘ Falló la instalación{/}" }
+                    & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check librosa
+                    if ($LASTEXITCODE -eq 0 -and (Test-PyImport 'import librosa')) {
+                        $script:HAS_LIBROSA = $true
+                        Say "  {g}✔ librosa instalado{/}"
+                    } else { Say "  {r}✘ Falló la instalación de librosa.{/}" }
                 } else { Say "  {r}Python no disponible.{/}" }
                 Start-Sleep -Seconds 1
             }

@@ -1,18 +1,26 @@
 # OtterRip v8.0 - Windows Edition
 
-Versión nativa para Windows del descargador de audio con letras **OtterRip**, basada en la versión Linux v8.0.
+Lanzador de PowerShell para Windows de **OtterRip**. Tiene su propio menú y
+todavía no incluye todas las opciones de línea de comandos de la versión Linux.
 
 ## 🚀 Inicio rápido
 
-### Opción 1: Doble clic (recomendado)
-Simplemente haz **doble clic en `OtterRip-Windows.bat`**. Se abrirá una ventana de PowerShell con el menú interactivo.
+### Opción 1: Descargar el repositorio completo (recomendado)
+
+Descarga el repositorio con **Code → Download ZIP** en GitHub y extrae la
+carpeta, o clónalo con Git. No descargues solamente el `.bat` o el `.ps1`: el
+lanzador necesita `lib/` y `requirements.txt` para las funciones Python.
+
+Haz **doble clic en `OtterRip-Windows.bat`** desde la carpeta extraída. Este es
+el lanzador Windows actual. `download-music_v7-windows.bat` es una copia
+independiente alternativa; esta guía corresponde a `OtterRip-Windows.bat`.
 
 ### Opción 2: Desde PowerShell
 ```powershell
-# Ejecutar directamente
+# Alternativa desde PowerShell, en la carpeta del repositorio
 .\OtterRip-Windows.ps1
 
-# O con política de ejecución explícita
+# Si la política de ejecución bloquea el script
 powershell -NoProfile -ExecutionPolicy Bypass -STA -File .\OtterRip-Windows.ps1
 ```
 
@@ -33,23 +41,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -File .\OtterRip-Windows.ps1
 ## 📋 Requisitos
 
 - **Windows 10/11** (PowerShell 5.1+ incluido, o PowerShell 7+)
-- **ffmpeg** (se instala automáticamente via winget/scoop/choco)
-- **yt-dlp** (se instala automáticamente)
-- **Python 3.9+** (para metadatos, portada y letras; se instala opcionalmente)
+- **ffmpeg** (obligatorio para extraer y convertir audio)
+- **yt-dlp** (obligatorio; el lanzador intenta instalarlo)
+- **Python 3.9+** (opcional para descargar; necesario para metadatos y letras)
 
 ## 🛠 Instalación de dependencias
 
-Al ejecutar por primera vez, el script **detecta e instala automáticamente** lo que falte usando (en orden de preferencia):
+Al iniciar, el script intenta instalar `ffmpeg` y `yt-dlp` usando (en orden de
+preferencia):
 
 1. **winget** (Windows Package Manager - incluido en Windows 10/11)
 2. **scoop** (si lo tienes instalado)
 3. **chocolatey** (si lo tienes instalado)
 4. **Descarga directa** (fallback para yt-dlp)
 
-Si prefieres instalar manualmente:
+Si la instalación automática falla, instala cada paquete por separado:
 ```powershell
-# winget (recomendado)
-winget install Gyan.FFmpeg yt-dlp.yt-dlp Python.Python.3.12
+# winget (recomendado; un paquete por comando)
+winget install -e --id Gyan.FFmpeg
+winget install -e --id yt-dlp.yt-dlp
+winget install -e --id Python.Python.3.12
 
 # scoop
 scoop install ffmpeg yt-dlp python
@@ -57,6 +68,11 @@ scoop install ffmpeg yt-dlp python
 # chocolatey
 choco install ffmpeg yt-dlp python
 ```
+
+Cuando Python está disponible, OtterRip crea un entorno virtual privado en
+`%LOCALAPPDATA%\OtterRip\venv` e instala allí `requirements.txt`. La primera
+instalación puede tardar unos minutos. Los errores de los instaladores y de
+`pip` se muestran en la consola; no cierres la ventana hasta leerlos.
 
 ## 📁 Estructura de directorios
 
@@ -128,14 +144,14 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 ```
 
 ### Error 403 / 429 de YouTube
-- **Cookies**: Opción 6 en menú principal → Configurar cookies del navegador
-- **Proxy**: Opción 18 en menú avanzado (requiere edición manual del config.json)
-- **Actualizar yt-dlp**: Se actualiza automáticamente al iniciar
+- Actualiza yt-dlp y vuelve a intentarlo; el lanzador lo actualiza al iniciar.
+- La edición Windows actual no tiene opciones de cookies o proxy en su menú.
 
-### Python no encontrado / mutagen falla
+### Python no encontrado / falla la instalación de dependencias
 - Instala Python: `winget install Python.Python.3.12`
-- El script creará un **entorno virtual aislado** en `%LOCALAPPDATA%\OtterRip\venv`
-- Las dependencias se instalan ahí (no tocan tu Python del sistema)
+- Cierra y vuelve a abrir el lanzador para que Windows detecte la instalación.
+- Revisa el error de `pip` en la consola. Las dependencias van en el entorno
+  virtual, no en el Python global.
 
 ### Letras no se encuentran
 - Verifica que `syncedlyrics` esté instalado (se instala auto con Python)

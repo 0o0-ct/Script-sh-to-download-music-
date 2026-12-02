@@ -8,3 +8,9 @@ downloads/
 *.log
 .DS_Store
 Thumbs.db
+
+build/
+dist/
+*.egg-info/
+__pycache__/
+*.tar.gz

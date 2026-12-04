@@ -1504,7 +1504,9 @@ function Invoke-DownloadMenu {
             '--embed-thumbnail', '--convert-thumbnails', 'jpg',
             '--download-archive', $archive,
             '--windows-filenames',
-            '--no-warnings'
+            '--no-warnings',
+            '--replace-in-metadata', 'title', '(?i)\s*[\(\[\][^\)\]]*(official|oficial|lyric|letra|audio|video|visualizer|\bhd\b|\bhq\b|4k)[^\)\]]*[\)\]]',
+            '--replace-in-metadata', 'title', '(?i)\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k)(?:\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k))*$'
         )
         if ($FETCH_LYRICS) { $flags += @('--write-sub', '--sub-lang', 'es,en', '--sub-format', 'lrc/best') }
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }

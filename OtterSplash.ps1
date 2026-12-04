@@ -1527,6 +1527,9 @@ function Invoke-DownloadMenu {
         Say ""; Say "  {y}⚙{/}  Reparando metadatos..."
         Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL
 
+        Say ""; Say "  {y}⚙{/}  Limpiando nombres de archivo..."
+        [void](Invoke-PyCore @('clean-names', $dest))
+
         $newCount = 0
         if (Test-Path -LiteralPath $session) {
             $newCount = @(Get-Content -LiteralPath $session -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -and "$_".Trim() }).Count

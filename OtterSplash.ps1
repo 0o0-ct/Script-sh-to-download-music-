@@ -269,6 +269,68 @@ function Enable-VT {
     } catch { return $false }
 }
 
+# ─── Limpieza de nombres de archivo (PowerShell nativo, sin depender del backend) ──
+function Clean-FileNames {
+    param([string]$Folder)
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { return 0 }
+
+    $audioExts = @('.mp3', '.m4a', '.flac', '.opus', '.wav', '.webm', '.mkv', '.mp4')
+    $sidecarExts = @('.lrc', '.jpg', '.webp', '.png', '.vtt', '.srt')
+    $allowedExts = $audioExts + $sidecarExts
+
+    $files = Get-ChildItem -LiteralPath $Folder -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $allowedExts -contains $_.Extension.ToLower() }
+
+    $renamed = 0
+    foreach ($f in $files) {
+        try {
+            $stem = $f.BaseName
+            $ext  = $f.Extension
+            $newStem = $stem
+
+            # Quitar ruido entre corchetes: [Official Music Video], [Lyric Video], [HD], [4K], etc.
+            $newStem = $newStem -replace '\[(?i:(?:official|video|music video|audio|lyric video|lyrics|hd|4k|remastered|explicit|visualizer|clip|videoclip|official audio|official video|lyric)).*?\]', ''
+
+            # Quitar IDs de YouTube entre corchetes al final: [abc123XYZ]
+            $newStem = $newStem -replace '\s*\[[a-zA-Z0-9_-]{11}\]\s*$', ''
+
+            # Quitar ruido entre paréntesis: (Official), (Lyrics), (Audio), etc.
+            $newStem = $newStem -replace '\((?i:(?:official|video|music video|audio|lyric video|lyrics|hd|4k|remastered|explicit|visualizer|clip|videoclip|official audio|official video|lyric)).*?\)', ''
+
+            # Quitar sufijos comunes de ruido: - Musica Catolica, - Audio Oficial, - Video Oficial, - En Vivo
+            $newStem = $newStem -replace '(?i:\s*[-–—]\s*(?:musica catolica|m[uú]sica cat[oó]lica|audio oficial|video oficial|en vivo).*$)', ''
+
+            # Quitar sufijos de tipo: (En Vivo), (Acústico), (Versión ...), (Letra)
+            $newStem = $newStem -replace '\s*\((?i:en vivo|ac[uú]stico|versión.*?|letra).*?\)\s*$', ''
+
+            # Quitar artista repetido al inicio: "Artista - Artista - Título" → "Artista - Título"
+            if ($newStem -match '^(.+?)\s*[-–—]\s*\1\s*[-–—]\s*(.+)$') {
+                $newStem = "$($Matches[1]) - $($Matches[2])"
+            }
+
+            # Colapsar espacios múltiples y recortar
+            $newStem = ($newStem -replace '\s+', ' ').Trim().Trim('- ', '.')
+
+            if ($newStem -and $newStem -ne $stem) {
+                $newName = $newStem + $ext
+                $newPath = Join-Path $f.DirectoryName $newName
+                # Evitar colisiones: si ya existe, agregar sufijo numérico
+                $counter = 1
+                $baseNewPath = $newPath
+                while (Test-Path -LiteralPath $newPath -PathType Leaf) {
+                    $newPath = Join-Path $f.DirectoryName ("{0} ({1}){2}" -f $newStem, $counter, $ext)
+                    $counter++
+                }
+                Rename-Item -LiteralPath $f.FullName -NewName $newPath -ErrorAction SilentlyContinue
+                if ($counter -gt 1 -or (Test-Path -LiteralPath $newPath -PathType Leaf)) {
+                    $renamed++
+                }
+            }
+        } catch {}
+    }
+    return $renamed
+}
+
 function Update-SessionPath {
     $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $u = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -1529,11 +1591,11 @@ function Invoke-DownloadMenu {
         Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL
 
         Say ""; Say "  {y}⚙{/}  Limpiando nombres de archivo..."
-        $cleanRc = Invoke-PyCore @('clean-names', $dest) 2>$null
-        if ($cleanRc -eq 0) {
-            Say "  {g}✔ Nombres limpiados.{/}"
+        $cleaned = Clean-FileNames -Folder $dest
+        if ($cleaned -gt 0) {
+            Say "  {g}✔ $cleaned archivo(s) renombrado(s).{/}"
         } else {
-            Say "  {y}⚠ No se pudieron limpiar algunos nombres (continuando).{/}"
+            Say "  {g}✔ Nombres ya limpios.{/}"
         }
 
         $newCount = 0

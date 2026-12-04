@@ -1441,7 +1441,8 @@ function Invoke-DownloadMenu {
             '--match-filter', (Get-DurationMatchFilter),
             '--embed-thumbnail', '--convert-thumbnails', 'jpg',
             '--download-archive', $archive,
-            '--windows-filenames'
+            '--windows-filenames',
+            '--no-warnings'
         )
         if ($FETCH_LYRICS) { $flags += @('--write-sub', '--sub-lang', 'es,en', '--sub-format', 'lrc/best') }
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }
@@ -1528,7 +1529,12 @@ function Invoke-DownloadMenu {
         Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL
 
         Say ""; Say "  {y}⚙{/}  Limpiando nombres de archivo..."
-        [void](Invoke-PyCore @('clean-names', $dest))
+        $cleanRc = Invoke-PyCore @('clean-names', $dest) 2>$null
+        if ($cleanRc -eq 0) {
+            Say "  {g}✔ Nombres limpiados.{/}"
+        } else {
+            Say "  {y}⚠ No se pudieron limpiar algunos nombres (continuando).{/}"
+        }
 
         $newCount = 0
         if (Test-Path -LiteralPath $session) {
@@ -1538,8 +1544,15 @@ function Invoke-DownloadMenu {
             Say ""
             if ($newCount -gt 0) {
                 Say "  {y}⚙{/}  Buscando e incrustando letras ($newCount pista(s))..."
-                try { Invoke-PyCore @('lyrics', $dest, $AFMT) | ForEach-Object { Write-Host $_ } }
-                catch { Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session }
+                try {
+                    $lyrRc = Invoke-PyCore @('lyrics', $dest, $AFMT) 2>$null
+                    if ($lyrRc -ne 0) {
+                        throw "py_core lyrics devolvio codigo $lyrRc"
+                    }
+                } catch {
+                    Say "  {y}⚠ py_core fallo, usando metodo local.{/}"
+                    Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session
+                }
             } else {
                 Say "  {g}✔ No hay pistas nuevas.{/}"
             }

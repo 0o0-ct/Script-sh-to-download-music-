@@ -1239,7 +1239,8 @@ function Show-ParallelMenu {
     $n = Ask "  Numero de workers [1-32] (Enter=$PARALLEL_JOBS)"
     if (-not $n) { Say "  {g}Sin cambios.{/}" }
     elseif ($n -match '^[1-9]$|^[12][0-9]$|^3[0-2]$') {
-        $script:PARALLEL_JOBS = Normalize-Jobs [int]$n; Save-Config
+        $nInt = [int]$n
+        $script:PARALLEL_JOBS = Normalize-Jobs $nInt; Save-Config
         Say "  {g}✔ Workers: $PARALLEL_JOBS{/}"
     } else { Say "  {r}Invalido. Elija entre 1 y 32.{/}" }
     Start-Sleep -Seconds 1

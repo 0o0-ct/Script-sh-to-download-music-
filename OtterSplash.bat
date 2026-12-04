@@ -11,6 +11,7 @@ REM ================================================================
 
 set "SCRIPT_DIR=%~dp0"
 set "PS_SCRIPT=%SCRIPT_DIR%OtterSplash.ps1"
+set "OTTERRIP_SCRIPT_DIR=%SCRIPT_DIR%"
 
 REM Modo diagnostico
 if /I "%~1"=="--diagnostico" goto :diagnostico
@@ -23,7 +24,16 @@ if not exist "%PS_SCRIPT%" (
     exit /b 1
 )
 
+REM Verificar que existe otter.conf
+if not exist "%SCRIPT_DIR%otter.conf" (
+    echo Error: No se encuentra otter.conf en %SCRIPT_DIR%
+    echo.
+    pause
+    exit /b 1
+)
+
 REM Ejecutar PowerShell con bypass de politica y modo STA
+set "OTTERRIP_SCRIPT_DIR=%SCRIPT_DIR%"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%PS_SCRIPT%" %*
 set "RC=%ERRORLEVEL%"
 

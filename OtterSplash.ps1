@@ -36,6 +36,13 @@ Write-Host ""
 $script:OTTERRIP_VERSION = '8.0.0'
 $script:APP_NAME = 'OtterSplash'
 $script:SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Definition
+# PowerShell 5.1 puede resolver mal $MyInvocation.MyCommand.Definition cuando
+# se invoca desde un .bat en otra carpeta. Usar variable de entorno como respaldo.
+if (-not (Test-Path -LiteralPath $script:SCRIPT_DIR -PathType Container)) {
+    if ($env:OTTERRIP_SCRIPT_DIR) {
+        $script:SCRIPT_DIR = $env:OTTERRIP_SCRIPT_DIR.TrimEnd('\')
+    }
+}
 $script:LIB_DIR = Join-Path $SCRIPT_DIR 'lib'
 $script:REQUIREMENTS_FILE = Join-Path $SCRIPT_DIR 'requirements.txt'
 $script:BIN_DIR = Join-Path $SCRIPT_DIR 'bin'
@@ -49,6 +56,25 @@ $script:VENV_DIR = Join-Path $DATA_DIR 'venv'
 $script:CONFIG_FILE = Join-Path $CONFIG_DIR 'config.json'
 $script:LOG_FILE = Join-Path $LOG_DIR 'ottersplash.log'
 $script:SESSIONS_DIR = Join-Path $STATE_DIR 'sessions'
+$script:OTTER_CONF = Join-Path $SCRIPT_DIR 'otter.conf'
+
+# Verificar que existe otter.conf (reglas de limpieza de títulos de YouTube)
+if (-not (Test-Path -LiteralPath $script:OTTER_CONF -PathType Leaf)) {
+    Write-Host ""
+    Write-Host "═════════════════════════════════════════════════════════════════"
+    Write-Host "  OTTERSPLASH - ERROR"
+    Write-Host "═════════════════════════════════════════════════════════════════"
+    Write-Host "  No se encuentra otter.conf en: $script:OTTER_CONF"
+    Write-Host "  Este archivo es obligatorio para limpiar etiquetas de YouTube"
+    Write-Host "  (Official Music Video, Lyrics, HD, etc.) de los nombres de archivo."
+    Write-Host ""
+    Write-Host "  Asegúrese de que otter.conf esté en la misma carpeta que"
+    Write-Host "  OtterSplash.ps1 y OtterSplash.bat."
+    Write-Host ""
+    Write-Host "  Presione cualquier tecla para cerrar..."
+    try { $null = Read-Host "" } catch { Start-Sleep -Seconds 10 }
+    exit 1
+}
 
 # ─── Estado global (espejo del script Linux) ───────────────────────────────
 $script:AFMT = 'mp3'

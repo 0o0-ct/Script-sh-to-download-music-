@@ -1505,8 +1505,7 @@ function Invoke-DownloadMenu {
             '--download-archive', $archive,
             '--windows-filenames',
             '--no-warnings',
-            '--replace-in-metadata', 'title', '(?i)\s*[\(\[\][^\)\]]*(official|oficial|lyric|letra|audio|video|visualizer|\bhd\b|\bhq\b|4k)[^\)\]]*[\)\]]',
-            '--replace-in-metadata', 'title', '(?i)\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k)(?:\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k))*$'
+            '--config-locations', (Join-Path $SCRIPT_DIR 'otter.conf')
         )
         if ($FETCH_LYRICS) { $flags += @('--write-sub', '--sub-lang', 'es,en', '--sub-format', 'lrc/best') }
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }
@@ -1585,6 +1584,7 @@ function Invoke-DownloadMenu {
             Say "  {y}Los elementos con error se omiten.{/}"
             Say ""
             $cmd = $flags + @($plFlag, '--print-to-file', 'after_move:filepath', $session, '--progress', '--newline', '-o', $outTpl)
+            Say "  {d}Comando yt-dlp: $YTDLP_BIN $($cmd -join ' ') $url{/}"
             & $YTDLP_BIN @cmd $url
             $status = $LASTEXITCODE
         }
@@ -1598,6 +1598,20 @@ function Invoke-DownloadMenu {
             Say "  {g}✔ $cleaned archivo(s) renombrado(s).{/}"
         } else {
             Say "  {g}✔ Nombres ya limpios.{/}"
+        }
+
+        # Verificar que no haya nombres rotos por argumentos vacíos de PowerShell 5.1
+        $brokenFiles = @()
+        foreach ($f in (Get-ChildItem -LiteralPath $dest -File -ErrorAction SilentlyContinue)) {
+            if ($f.Name -match '--replace|--config|yt-dlp:') {
+                $brokenFiles += $f.FullName
+            }
+        }
+        if ($brokenFiles.Count -gt 0) {
+            Say "  {r}✘ ERROR: Se detectaron nombres de archivo rotos:{/}"
+            foreach ($b in $brokenFiles) { Say "     {r}$b{/}" }
+            Say "  {y}Esto indica que PowerShell 5.1 descartó un argumento vacío de yt-dlp.{/}"
+            Say "  {y}Verifique que otter.conf existe junto a OtterSplash.ps1.{/}"
         }
 
         $newCount = 0
@@ -2138,6 +2152,14 @@ function Show-Diagnostico {
     $ytOK = Test-Cmd yt-dlp
     if ($ytOK) { $ytTxt = "{g}" + (& yt-dlp --version 2>$null) + "{/}" } else { $ytTxt = "{r}No encontrado{/}" }
     Say "  {b}yt-dlp:{/} $ytTxt"
+    $confFile = Join-Path $SCRIPT_DIR 'otter.conf'
+    if (Test-Path -LiteralPath $confFile) {
+        Say "  {b}Config yt-dlp:{/} {g}$confFile{/}"
+        Say "  {b}Contenido de otter.conf:{/}"
+        Get-Content -LiteralPath $confFile -Encoding UTF8 | ForEach-Object { Say "    {d}$_{/}" }
+    } else {
+        Say "  {b}Config yt-dlp:{/} {r}NO ENCONTRADO: $confFile{/}"
+    }
 
     # ffmpeg
     $ffOK = Test-Cmd ffmpeg

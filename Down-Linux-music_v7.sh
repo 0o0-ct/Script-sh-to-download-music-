@@ -3731,8 +3731,8 @@ build_common_flags() {
 		COMMON_FLAGS+=(--proxy "$OTTERRIP_PROXY")
 	fi
 	# Limpiar etiquetas de YouTube del título ([Official Music Video], (Lyrics), [HD], etc.)
-	COMMON_FLAGS+=(--replace-in-metadata "title" "(?i)\s*[\(\[\][^\)\]]*(official|oficial|lyric|letra|audio|video|visualizer|\bhd\b|\bhq\b|4k)[^\)\]]*[\)\]]" "")
-	COMMON_FLAGS+=(--replace-in-metadata "title" "(?i)\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k)(?:\s+(?:official|oficial|lyric|letra|audio|video|visualizer|hd|hq|4k))*$" "")
+	# Las reglas viven en otter.conf (una sola fuente de verdad para Windows y Linux)
+	COMMON_FLAGS+=(--config-locations "$SCRIPT_DIR/otter.conf")
 }
 
 # Resultados del último trabajo de descarga.

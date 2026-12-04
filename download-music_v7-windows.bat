@@ -3,7 +3,7 @@ setlocal
 title OtterRip Windows - lanzador independiente alternativo
 REM ==============================================================
 REM  Lanzador independiente alternativo de OtterRip para Windows
-REM  Para la version actual, ejecuta OtterRip-Windows.bat
+REM  Para la version actual, ejecuta OtterSplash.bat
 REM  Este .bat contiene el programa (PowerShell) incrustado debajo
 REM  de la linea marcadora. Al ejecutarlo se extrae a un .ps1
 REM  temporal y se lanza con -STA (necesario para el selector de

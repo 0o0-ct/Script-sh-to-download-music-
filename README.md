@@ -15,7 +15,7 @@ git clone https://github.com/0o0-ct/Script-sh-to-download-music-.git
 cd Script-sh-to-download-music-
 ```
 
-Ejecuta **`OtterRip-Windows.bat`** desde la carpeta extraída. Ese es el
+Ejecuta **`OtterSplash.bat`** desde la carpeta extraída. Ese es el
 lanzador recomendado para Windows; no descargues solo el `.ps1` ni confundas
 este lanzador con `download-music_v7-windows.bat`, que es una alternativa
 independiente. Se necesita el directorio `lib/` del

@@ -4,8 +4,8 @@
 
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $BatFile = Join-Path $ProjectRoot "download-music_v7-windows.bat"
-$CurrentBatFile = Join-Path $ProjectRoot "OtterRip-Windows.bat"
-$CurrentPsFile = Join-Path $ProjectRoot "OtterRip-Windows.ps1"
+$CurrentBatFile = Join-Path $ProjectRoot "OtterSplash.bat"
+$CurrentPsFile = Join-Path $ProjectRoot "OtterSplash.ps1"
 
 Describe "OtterRip Windows batch" {
 
@@ -15,7 +15,7 @@ Describe "OtterRip Windows batch" {
 
     It "points users to the current Windows launcher" {
         $content = Get-Content $BatFile -Raw
-        if ($content -notmatch "OtterRip-Windows\.bat") { throw "Current launcher is not mentioned." }
+        if ($content -notmatch "OtterSplash\.bat") { throw "Current launcher is not mentioned." }
     }
 
     It "current launcher files exist" {

@@ -51,7 +51,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
 LIB_DIR="$SCRIPT_DIR/lib"
 REQUIREMENTS_FILE="$SCRIPT_DIR/requirements.txt"
-BACKEND_SHA256="9c9bf9e06dd990f0c079ba0839f3ee9566f44dee53f2161d46efa99417b7029f"
+BACKEND_SHA256="15d26ed34e6fc6bb9ad88ad183fe43bff53149da6fe5dca3b4499fbddd40ccd4"
 BACKEND_ARCHIVE_URL="https://raw.githubusercontent.com/0o0-ct/Script-sh-to-download-music-/v${OTTERRIP_VERSION}/packages/otterrip-backend-v${OTTERRIP_VERSION}.tar.gz"
 
 # ── Directorios XDG (los valores relativos se ignoran, según la especificación)
@@ -831,6 +831,7 @@ cleanup() {
 		fi
 		WORK_DIR=""
 	fi
+	rm -f -- "$OTTERRIP_STATE_DIR/engine-$$.fifo" 2>/dev/null || true
 	release_backend_lock
 	release_dest_lock
 	exit "$rc"
@@ -1187,7 +1188,9 @@ config_validate_value() {
 		case "$value" in lrclib | multiweb | lrclib,multiweb) ;; *) return 1 ;; esac
 		;;
 	browser)
-		[[ "$value" =~ ^[a-zA-Z0-9_.:+-]*$ ]] || return 1
+		# Admite "firefox", "chrome" y también perfiles explícitos con ruta:
+		# "firefox:/ruta/al/perfil" (yt-dlp acepta BROWSER:PROFILE).
+		[[ "$value" =~ ^[a-zA-Z0-9_.:/+[:space:]-]*$ ]] || return 1
 		;;
 	path)
 		[[ -z "$value" || -f "$value" ]] || return 1
@@ -3040,12 +3043,36 @@ menu_cookies() {
 		read -rp "  Opción: " c || return 0
 		case "$c" in
 		1)
-			read -rp "  Navegador (ej. firefox, brave, chromium, chrome): " nav || return 0
-			nav="$(trim_input "$nav")"
-			if [[ -n "$nav" && "$nav" =~ ^[a-zA-Z0-9_.:+-]+$ ]]; then
+			read -rp "  Navegador (ej. firefox, chromium, o firefox:/ruta/al/perfil): " nav || return 0
+			nav="$(trim_input "$(strip_wrapping_quotes "$nav")")"
+			if [[ -n "$nav" && "$nav" =~ ^[a-zA-Z0-9_.:/+[:space:]-]+$ ]]; then
 				COOKIES_BROWSER="$nav"
 				COOKIES_FILE=""
 				msg_ok "Cookies desde navegador: $COOKIES_BROWSER"
+				# Verificar que ese perfil tenga sesión de YouTube: yt-dlp puede
+				# exportar las cookies sin acceder a la red usando una URL genérica.
+				local probe="" n_yt=0
+				probe="$(secure_mktemp "$OTTERRIP_DATA_DIR" "cookies-probe")" || probe=""
+				if [[ -n "$probe" ]]; then
+					local -a probe_bin=()
+					if [[ -n "${YTDLP_BIN:-}" ]]; then
+						probe_bin=("$YTDLP_BIN")
+					else
+						probe_bin=("${PYBIN:-python3}" -m yt_dlp)
+					fi
+					run_with_timeout 25 "${probe_bin[@]}" --cookies-from-browser "$nav" \
+						--cookies "$probe" --skip-download 'https://example.com' \
+						>/dev/null 2>&1 || true
+					n_yt="$(grep -ci 'youtube\.com' "$probe" 2>/dev/null || echo 0)"
+					rm -f -- "$probe"
+				fi
+				if [[ "$n_yt" =~ ^[0-9]+$ ]] && (( n_yt == 0 )); then
+					msg_warn "Ese navegador NO tiene cookies de YouTube."
+					echo -e "    ${DIM}Inicia sesión en youtube.com con ese perfil y vuelve a elegirlo.${NC}"
+					sleep 2
+				else
+					msg_ok "Sesión de YouTube detectada ($n_yt cookies)."
+				fi
 			else
 				msg_err "Nombre de navegador inválido."
 			fi
@@ -3060,6 +3087,11 @@ menu_cookies() {
 				COOKIES_FILE="$path"
 				COOKIES_BROWSER=""
 				msg_ok "Archivo de cookies: $COOKIES_FILE"
+				if ! grep -qi 'youtube\.com' "$COOKIES_FILE" 2>/dev/null; then
+					msg_warn "El archivo no contiene cookies de youtube.com."
+					echo -e "    ${DIM}Expórtalas desde el navegador con la sesión iniciada.${NC}"
+					sleep 2
+				fi
 			else
 				msg_err "Archivo no encontrado o sin permisos de lectura."
 			fi
@@ -4240,88 +4272,120 @@ download_job() {
 _run_engine_download() {
 	local url="$1" dest="$2" session_final="$3"
 	local archive="$dest/.otterrip_archive"
-	local lyrics_flag="" proxy_flag="" cookies_browser_flag="" cookies_file_flag=""
+	local -a extra_flags=()
 
 	# Verificar que py_core download engine está disponible
 	if ! py_core download engine --help >/dev/null 2>&1; then
 		return 1
 	fi
 
-	# Construir flags opcionales
-	[[ "$FETCH_LYRICS" != "true" ]] && lyrics_flag="--no-lyrics"
-	[[ -n "$OTTERRIP_PROXY" ]] && proxy_flag="--proxy $OTTERRIP_PROXY"
-	[[ -n "$COOKIES_BROWSER" ]] && cookies_browser_flag="--cookies-from-browser $COOKIES_BROWSER"
-	[[ -n "$COOKIES_FILE" ]] && cookies_file_flag="--cookies $COOKIES_FILE"
+	# Construir flags opcionales (array: las rutas pueden tener espacios)
+	[[ "$FETCH_LYRICS" != "true" ]] && extra_flags+=(--no-lyrics)
+	[[ -n "$OTTERRIP_PROXY" ]] && extra_flags+=(--proxy "$OTTERRIP_PROXY")
+	[[ -n "$COOKIES_BROWSER" ]] && extra_flags+=(--cookies-from-browser "$COOKIES_BROWSER")
+	[[ -n "$COOKIES_FILE" ]] && extra_flags+=(--cookies "$COOKIES_FILE")
 
-	# Ejecutar motor Python y capturar JSON output
-	local engine_output
-	engine_output=$(py_core download engine "$url" \
+	# Procesar los eventos JSON del motor EN TIEMPO REAL.
+	# Una sola línea FIJA, monotónica: se calcula con el avance agregado de
+	# todas las pistas activas para que nunca retroceda ni "parpadee".
+	local engine_ok=0 engine_errors=0 engine_skipped=0 engine_cancelled=0
+	local line="" total_items=0 done_items=0 last_agg=-1 last_done=-1
+	declare -A track_pct=()
+	local -a deferred_errors=()
+
+	draw_bar() {
+		local agg="$1" bar=""
+		# Solo redibujar si avanzó el porcentaje o el contador de pistas:
+		# nunca retrocede, pero el (x/y) sí se actualiza al terminar cada una.
+		(( agg == last_agg && done_items == last_done )) && return 0
+		(( agg < last_agg )) && agg=$last_agg
+		last_agg=$agg
+		last_done=$done_items
+		(( agg >= 2 )) && bar=$(printf '█%.0s' $(seq 1 $((agg / 2))))
+		printf '\r\033[2K  Descarga [%-40s] %3d%% (%d/%d)' "$bar" "$agg" "$done_items" "$total_items"
+	}
+
+	# FIFO con PID registrado: así el trap de INT/TERM puede matar al motor
+	# (con sustitución de proceso el PID no era visible y seguía descargando).
+	local fifo="$OTTERRIP_STATE_DIR/engine-$$.fifo"
+	rm -f -- "$fifo"
+	mkfifo -m 600 "$fifo" 2>/dev/null || {
+		msg_err "No se pudo crear el conducto de eventos del motor."
+		return 1
+	}
+
+	py_core download engine "$url" \
 		--dest "$dest" \
 		--format "$AFMT" \
 		--workers "$PARALLEL_JOBS" \
 		--quality "$AQ" \
 		--dur-min "$DUR_MIN" \
 		--dur-max "$DUR_MAX" \
-		$lyrics_flag \
-		$proxy_flag \
-		$cookies_browser_flag \
-		$cookies_file_flag \
-		2>/dev/null) || true
+		"${extra_flags[@]}" \
+		>"$fifo" 2>/dev/null &
+	local engine_pid=$!
+	CHILD_PIDS+=("$engine_pid")
 
-	# Procesar JSON lines del motor
-	local engine_ok=0 engine_errors=0 engine_skipped=0 engine_cancelled=0
-	local line=""
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
 		local event_type
 		event_type=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('type',''))" 2>/dev/null) || continue
 
 		case "$event_type" in
-		progress)
-			# Progreso individual - mostrar barra
-			local pct title spd eta
-			pct=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('percent',0))" 2>/dev/null) || true
-			title=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('title',''))" 2>/dev/null) || true
-			spd=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('speed',''))" 2>/dev/null) || true
-			eta=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('eta',''))" 2>/dev/null) || true
-			if [[ -n "$pct" && "$pct" =~ ^[0-9] ]]; then
-				printf "\r  [%-50s] %3s%% %s %s" "$(printf '█%.0s' $(seq 1 $((pct / 2))))" "$pct" "$spd" "$eta"
-			fi
+		download_start)
+			total_items=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('total',0))" 2>/dev/null) || total_items=0
+			[[ "$total_items" =~ ^[0-9]+$ ]] || total_items=0
+			draw_bar 0
 			;;
-		global_progress)
-			# Progreso global de playlist
-			local g_pct g_completed g_total
-			g_pct=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('percent',0))" 2>/dev/null) || true
-			g_completed=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('completed',0))" 2>/dev/null) || true
-			g_total=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('total',0))" 2>/dev/null) || true
-			if [[ -n "$g_pct" && "$g_pct" =~ ^[0-9] ]]; then
-				printf "\r  Playlist: [%-50s] %3s%% (%s/%s)" "$(printf '█%.0s' $(seq 1 $((g_pct / 2))))" "$g_pct" "$g_completed" "$g_total"
-			fi
+		progress)
+			local idx pct sum=0 k agg
+			idx=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('index',''))" 2>/dev/null) || idx=""
+			pct=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('percent',0))" 2>/dev/null) || true
+			[[ "$idx" =~ ^[0-9]+$ && -n "$pct" && "$pct" =~ ^[0-9] ]] || continue
+			track_pct["$idx"]="${pct%%.*}"
+			(( total_items > 0 )) || continue
+			for k in "${track_pct[@]}"; do sum=$((sum + k)); done
+			agg=$((sum / total_items))
+			(( agg > 100 )) && agg=100
+			draw_bar "$agg"
 			;;
 		finished)
-			echo "" # newline after progress bar
 			local f_status
 			f_status=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('status',''))" 2>/dev/null) || true
 			if [[ "$f_status" == "ok" ]]; then
-				((engine_ok++))
+				engine_ok=$((engine_ok + 1))
 			else
-				((engine_errors++))
+				engine_errors=$((engine_errors + 1))
 			fi
+			done_items=$((done_items + 1))
+			(( total_items > 0 )) && draw_bar "$((done_items * 100 / total_items))"
 			;;
 		error)
 			local err_msg
 			err_msg=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('error',''))" 2>/dev/null) || true
-			[[ -n "$err_msg" ]] && echo -e "  ${RED}✘${NC} $err_msg"
+			engine_errors=$((engine_errors + 1))
+			[[ -n "$err_msg" ]] && deferred_errors+=("$err_msg")
 			;;
 		summary)
-			echo "" # newline
 			engine_ok=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('ok',0))" 2>/dev/null) || engine_ok=0
 			engine_errors=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('errors',0))" 2>/dev/null) || engine_errors=0
 			engine_skipped=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('skipped',0))" 2>/dev/null) || engine_skipped=0
 			engine_cancelled=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('cancelled',0))" 2>/dev/null) || engine_cancelled=0
 			;;
 		esac
-	done <<<"$engine_output"
+	done <"$fifo"
+
+	rm -f -- "$fifo"
+	local kept=() p
+	for p in "${CHILD_PIDS[@]}"; do [[ "$p" == "$engine_pid" ]] || kept+=("$p"); done
+	CHILD_PIDS=("${kept[@]}")
+
+	printf '\n' # cerrar la línea de progreso antes del resumen
+	if ((${#deferred_errors[@]} > 0)); then
+		for p in "${deferred_errors[@]}"; do
+			printf '  %s✘%s %s\n' "$RED" "$NC" "$p"
+		done
+	fi
 
 	# Si el motor no produjo output útil, fallback a bash
 	if [[ "$engine_ok" -eq 0 && "$engine_errors" -eq 0 && "$engine_skipped" -eq 0 ]]; then

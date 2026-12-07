@@ -562,7 +562,10 @@ def _run_download(args) -> int:
     if cmd == "engine":
         archive = getattr(args, "archive", "") or ""
         proxy = getattr(args, "proxy", "") or ""
-        cookies_browser = getattr(args, "cookies-from-browser", "") or ""
+        # argparse guarda --cookies-from-browser como cookies_from_browser
+        # (guiones → guiones bajos); leerlo con guion hacía que siempre
+        # llegara vacío y YouTube pidiera verificación de bot.
+        cookies_browser = getattr(args, "cookies_from_browser", "") or ""
         cookies_file = getattr(args, "cookies", "") or ""
 
         engine = download_engine.DownloadEngine(

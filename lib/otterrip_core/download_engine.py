@@ -33,6 +33,22 @@ from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger("otterrip_core.download_engine")
 
+
+class _SilentYtdlpLogger:
+    """Silencia la salida propia de yt-dlp: el motor ya emite eventos JSON."""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
 # Try to import yt-dlp
 try:
     import yt_dlp
@@ -242,7 +258,11 @@ class DownloadEngine:
         opts: Dict[str, Any] = {
             "outtmpl": str(self.dest / "%(artist)s - %(title)s.%(ext)s"),
             "quiet": True,
-            "no_warnings": False,
+            # El script dibuja una única barra fija: ningún mensaje de yt-dlp
+            # debe mezclarse con los eventos JSON (ni en stdout ni en stderr).
+            "noprogress": True,
+            "no_warnings": True,
+            "logger": _SilentYtdlpLogger(),
             "progress_hooks": [self._progress_hook],
             "postprocessor_hooks": [self._postprocessor_hook],
             "match_filter": self._match_filter_duration,
@@ -278,7 +298,14 @@ class DownloadEngine:
 
             pp: List[Dict[str, Any]] = [pp_entry]
             if self.embed_thumbnail:
-                pp.append({"key": "FFmpegEmbedThumbnail"})
+                # yt_dlp's map only has "EmbedThumbnailPP" (no
+                # "FFmpegEmbedThumbnailPP"): a wrong key raises
+                # KeyError at YoutubeDL() construction.
+                pp.append({"key": "EmbedThumbnail"})
+                # Mirror the CLI flow (yt_dlp/__init__.py): the thumbnail
+                # must exist on disk for EmbedThumbnailPP
+                # ("There are no thumbnails on disk" otherwise).
+                opts["writethumbnail"] = True
             opts["postprocessors"] = pp
 
         # Archive
@@ -306,9 +333,29 @@ class DownloadEngine:
 
         # Cookies
         if self.cookies_from_browser:
-            # yt_dlp expects a tuple (browser, [profile, keyring, container]);
-            # a string makes _parse_browser_specification raise TypeError.
-            opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
+            # yt-dlp espera (browser, profile, keyring, container). La CLI
+            # divide "firefox:/ruta/al/perfil" en (browser, profile); pasar el
+            # texto completo como primer elemento hace que no se cargue el
+            # perfil y YouTube siga pidiendo verificación de bot.
+            spec = self.cookies_from_browser
+            match = re.fullmatch(
+                r"(?P<browser>[^+:]+)"
+                r"(?:\s*\+\s*(?P<keyring>[^:]+))?"
+                r"(?:\s*:\s*(?!:)(?P<profile>.+?))?"
+                r"(?:\s*::\s*(?P<container>.+))?",
+                spec,
+            )
+            if match:
+                browser = match.group("browser").lower()
+                keyring = match.group("keyring")
+                opts["cookiesfrombrowser"] = (
+                    browser,
+                    match.group("profile"),
+                    keyring.upper() if keyring else None,
+                    match.group("container"),
+                )
+            else:
+                opts["cookiesfrombrowser"] = (spec,)
         if self.cookies_file:
             opts["cookiefile"] = self.cookies_file
 
@@ -523,7 +570,9 @@ class DownloadEngine:
                         last_error = "No se pudo extraer información"
                         continue
 
-                    filename = info.get("filename", "")
+                    filename = info.get("filepath") or info.get("filename", "")
+                    if not filename:
+                        filename = self._find_downloaded_file(entry)
                     result = DownloadResult(
                         entry=entry,
                         status="ok",
@@ -603,6 +652,37 @@ class DownloadEngine:
         if duration < self.dur_min or duration > self.dur_max:
             return f"duration outside [{self.dur_min}, {self.dur_max}]s"
         return None
+
+    def _find_downloaded_file(self, entry: DownloadEntry) -> str:
+        """Locate the downloaded file when ``extract_info`` does not expose its path.
+
+        yt_dlp 2026.10.26's ``extract_info(download=True)`` result carries no
+        ``filepath``/``filename`` key; fall back to scanning ``self.dest`` for
+        the newest file matching the outtmpl pattern (``<artist> - <title>.*``).
+        """
+        import glob as _glob
+        import os as _os
+
+        patterns: List[str] = []
+        if entry.artist and entry.title:
+            patterns.append(str(self.dest / f"{entry.artist} - {entry.title}.*"))
+        if entry.title:
+            patterns.append(str(self.dest / f"*{entry.title}*"))
+        for pattern in patterns:
+            try:
+                candidates = [p for p in _glob.glob(pattern) if _os.path.isfile(p)]
+            except Exception:
+                candidates = []
+            if candidates:
+                return max(candidates, key=_os.path.getmtime)
+        # Last resort: the newest file in the destination dir.
+        try:
+            candidates = [p for p in _glob.glob(str(self.dest / "*")) if _os.path.isfile(p)]
+            if candidates:
+                return max(candidates, key=_os.path.getmtime)
+        except Exception:
+            pass
+        return ""
 
     def cancel(self, entry_ids: List[str]) -> None:
         """Cancel specific downloads by entry ID or URL.

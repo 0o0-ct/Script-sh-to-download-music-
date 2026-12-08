@@ -70,6 +70,7 @@ tests/test_lrc_cache.py
 tests/test_lrclib_search.py
 tests/test_lyrics_bundle.py
 tests/test_lyrics_overrides.py
+tests/test_lyrics_progress.py
 tests/test_lyrics_verify.py
 tests/test_matcher_dirty_titles.py
 tests/test_musicbrainz.py
@@ -78,6 +79,7 @@ tests/test_normalize.py
 tests/test_organize.py
 tests/test_playlist_manager.py
 tests/test_post_process.py
+tests/test_query_clean_primary.py
 tests/test_queue.py
 tests/test_queue_concurrency.py
 tests/test_rate_limiter.py

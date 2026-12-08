@@ -12,8 +12,8 @@ import unicodedata
 
 # Tokens commonly appended to YouTube titles — removed case-insensitively.
 _TITLE_NOISE = (
-    r"\(official\s*(?:video|audio|lyric|visualizer|visualiser|video\s*lyrics?)\)",
-    r"\[official\s*(?:video|audio|lyric|visualizer|visualiser)\]",
+    r"\(official\s*(?:video|audio|lyric(?:\s*video)?|visualizer|visualiser|video\s*lyrics?)\)",
+    r"\[official\s*(?:video|audio|lyric(?:\s*video)?|visualizer|visualiser)\]",
     r"\(official\s+music\s*video\)",
     r"\[official\s+music\s*video\]",
     r"\(lyrics?\)",
@@ -27,6 +27,8 @@ _TITLE_NOISE = (
     r"\(4k\)",
     r"\[4k\]",
     r"\(remaster(?:ed)?\s*(?:2\d{3})?\)",
+    r"\(\s*(?:2\d{3}\s+)?remaster(?:ed)?(?:\s*2\d{3})?\s*\)",
+    r"\[\s*(?:2\d{3}\s+)?remaster(?:ed)?(?:\s*2\d{3})?\s*\]",
     r"\(4k\s+remaster(?:ed)?\s*(?:2\d{3})?\)",
     r"\[4k\s+remaster(?:ed)?\s*(?:2\d{3})?\]",
     r"\(remaster\)",
@@ -65,6 +67,23 @@ _TITLE_NOISE = (
     # YouTube video ID in brackets/parens at end of title, e.g. [NdYWuo9OFAw]
     r"\s*\[[a-zA-Z0-9_-]{11}\s*\]",
     r"\s*\([a-zA-Z0-9_-]{11}\s*\)",
+    # Bare trailing tags without brackets ("Song - Official Video",
+    # "Song - Lyrics", "Song (MV)", "Song [Audio]") — common on YouTube
+    # Music uploads where the noise is not parenthesised.
+    r"\s*-\s*official\s*(?:music\s*)?(?:video|audio|lyric(?:\s*video)?|visualizer|visualiser)\s*$",
+    r"\s*-\s*(?:video\s+oficial|audio\s+oficial|videoclip(?:\s+oficial)?)\s*$",
+    r"\s*-\s*(?:lyrics?|letra)\s*$",
+    r"\s*-\s*remaster(?:ed)?(?:\s*2\d{3})?\s*$",
+    r"\s*-\s*topic\s*$",
+    r"[\[(]\s*(?:mv|m/v|audio|video)\s*[\])]",
+    r"\b(?:official\s+music\s+video|official\s+video|official\s+audio|video\s+oficial|audio\s+oficial)\b",
+    # Bare feat. to end of title ("Song feat. X", "Song ft X") — the
+    # featured artist is a collaborator, not part of the search title.
+    r"\s+(?:feat\.?|ft\.?|featuring)\s+.+$",
+    # Trailing bracketed id/tag token ("Hello [def456]", "Song [a1B2c3]"):
+    # downloads keep a short or full video id in the filename/title.
+    r"\s*\[[a-zA-Z0-9_-]{6,}\s*\]\s*$",
+    r"\s*\([a-zA-Z0-9_-]{6,}\s*\)\s*$",
 )
 
 # Trailing genre/channel suffixes — applied separately so $ anchor works.
@@ -215,19 +234,44 @@ def clean_title(title: str) -> str:
     return cleaned.strip()
 
 
-def clean_artist(artist: str) -> str:
-    """Remove YouTube Music " - Topic" channel suffix and noise.
+# Collaborator separators in artist metadata: "A, B", "A; B", "A & B",
+# "A feat. B", "A ft. B", "A x B", "A × B".  The search uses ONLY the
+# primary (first) artist — providers match far better on a single name
+# than on the full collaborator list YouTube Music puts in the tag.
+_COLLAB_SEP_RE = re.compile(
+    r"\s*(?:[,;]\s*|&\s*|\bx\s*|×\s*|feat\.?\s+|ft\.?\s+|featuring\s+)",
+    re.IGNORECASE,
+)
 
-    When multiple artists are comma-separated (e.g. "Un Corazón, Kim Richards,
-    Marco Barrientos"), keep only the first artist.  LRCLIB matching is much
-    more accurate with a single primary artist name.
+
+def primary_artist(artist: str) -> str:
+    """Return only the main artist, dropping every collaborator.
+
+    Examples:
+        "Un Corazón, Kim Richards, Marco Barrientos" → "Un Corazón"
+        "Artist feat. Guest"                          → "Artist"
+        "Artist & Guest"                              → "Artist"
+        "Artist x Guest"                              → "Artist"
+        "X Ambassadors"                               → "X Ambassadors"
+            (a leading standalone "x" is part of the name, not a separator)
     """
     if not artist:
         return artist
+    artist = _ARTIST_TOPIC_RE.sub("", artist)
+    for match in _COLLAB_SEP_RE.finditer(artist):
+        if match.start() > 0:
+            # rstrip("(") covers "Artist (feat. B)" → "Artist", not "Artist (".
+            return artist[: match.start()].strip().rstrip("(").strip()
+    return artist.strip()
+
+
+def clean_artist(artist: str) -> str:
+    """Remove YouTube Music " - Topic" channel suffix and noise, and
+    keep only the primary artist (see :func:`primary_artist`)."""
+    if not artist:
+        return artist
     cleaned = _ARTIST_TOPIC_RE.sub("", artist)
-    # Keep only the first artist when comma-separated.
-    if "," in cleaned:
-        cleaned = cleaned.split(",", 1)[0]
+    cleaned = primary_artist(cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip(" -–—|")
     return cleaned.strip()
 
@@ -348,7 +392,11 @@ def build_query_terms(
     to parsing the filename for the actual artist and title.
     """
     # ── Fallback: parse filename when artist is suspicious ──
-    if is_suspicious_artist(artist) and filename:
+    # Clean first: a legitimate "Adele - Topic" channel suffix must not
+    # look suspicious (the "topic" pattern would otherwise trigger the
+    # filename fallback and its noisier title).
+    _clean_check = clean_artist(artist) if artist else ""
+    if filename and (not _clean_check or is_suspicious_artist(_clean_check)):
         fn_title, fn_artist = parse_filename_for_metadata(filename)
         if fn_artist:
             # Use filename-derived metadata — it's more reliable than the tags
@@ -375,11 +423,20 @@ def build_query_terms(
     # Remove the artist from compound titles — "Artist - Song",
     # "Song - Artist", "Song - Artist - Playlist". Accent/case-insensitive:
     # including the artist again in the title makes the query overly
-    # specific and exact-match providers fail to find the track.
-    if clean_a and clean_t:
-        stripped = strip_artist_from_title(clean_t, clean_a)
-        if stripped:
-            clean_t = stripped
+    # specific and exact-match providers fail to find the track.  Every
+    # collaborator segment is tried, not only the primary artist, so
+    # "Song - A, B" also reduces to "Song".
+    if clean_t:
+        candidates = [clean_a] if clean_a else []
+        for seg in re.split(r"[,;&]", artist or ""):
+            seg = seg.strip()
+            if seg and seg not in candidates:
+                candidates.append(seg)
+        for cand in candidates:
+            stripped = strip_artist_from_title(clean_t, cand)
+            if stripped and stripped != clean_t:
+                clean_t = stripped
+                break
         # Also handle "Artist: Song" form (length-guarded: NFKD can change
         # the string length, in which case we skip the slice).
         n_t = normalize_unicode(clean_t)
@@ -387,12 +444,12 @@ def build_query_terms(
         if n_t.startswith(n_prefix) and len(n_t) == len(clean_t) and len(n_prefix) == len(clean_a) + 1:
             clean_t = clean_t[len(clean_a) + 1 :].strip()
 
-    # Move feat. artists from title into artist field for better matching
-    if feat_artist:
-        if clean_a:
-            clean_a = f"{clean_a} {feat_artist}"
-        else:
-            clean_a = feat_artist
+    # NOTE: ``feat_artist`` is deliberately NOT appended to the query.
+    # The search is made with only the primary artist and the song name;
+    # adding every collaborator ("Artist Guest") makes exact-match
+    # providers (LRCLIB /api/get) fail.  The parameter is kept for API
+    # compatibility with callers that already extracted it.
+    _ = feat_artist
 
     return {
         "title": clean_t,

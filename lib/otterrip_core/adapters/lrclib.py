@@ -13,7 +13,6 @@ from otterrip_core.lyrics_bundle import LyricsBundle
 from otterrip_core.query_clean import (
     build_query_terms,
     normalize_unicode,
-    split_feat,
 )
 
 
@@ -48,10 +47,9 @@ class LrclibProvider(BaseProvider):
         """
         bundles: list[LyricsBundle] = []
 
+        # Search with only the primary artist + cleaned song name:
+        # build_query_terms drops collaborators ("feat. …") from both.
         terms = build_query_terms(query.title, query.artist, query.album)
-        feat_title, feat_artist = split_feat(query.title)
-        if feat_artist:
-            terms = build_query_terms(query.title, query.artist, query.album, feat_artist)
 
         # 1) Exact match with real audio duration.
         exact = await self._fetch_exact(

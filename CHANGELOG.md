@@ -1,5 +1,59 @@
 # Changelog
 
+## [Sin publicar] - 2026-12-07
+
+### Fixed
+
+- **La barra de progreso de descarga iba desincronizada.** El bucle Bash
+  lanzaba varios `python3` por cada evento de progreso (cientos por
+  segundo en paralelo) y usaba el % de una sola pista, así que la barra
+  se arrastraba detrás de la descarga real y podía retroceder. Ahora:
+  el motor estrangula los eventos (máx. 1 por % entero y 0,5 s por
+  pista, emisión serializada con lock), Bash extrae los campos sin
+  procesos externos y dibuja el **agregado real** (suma de todas las
+  pistas en vuelo, monotónico, con velocidad/ETA). Sin TTY se imprime
+  un hito `[x/y] ✔ título` por pista. El respaldo Bash (`--progress`
+  por worker + sondeo de 1 s) también suma el avance de las pistas en
+  curso, no solo las terminadas.
+- **El motor Python ignoraba `--download-archive`** (re-descargaba lo ya
+  tenido en cada pasada) **y sus conteos de error se borraban** al
+  copiar `download_errors=0` sobre `JOB_ERRORS`, lo que además anulaba
+  el reintento automático. Ahora el archive se pasa siempre, los
+  conteos del `summary` son autoritativos y las pistas fuera de la
+  banda de duración cuentan como `skipped`, no como error.
+- **El archivo descargado se localizaba por “el más reciente”** en caso
+  de duda: con varios workers podía atribuirse el archivo de otra
+  pista. Ahora se busca primero por la etiqueta `[id]` de la plantilla.
+- **Las letras de YouTube (captions) bloqueaban la búsqueda real.** El
+  motor incrustaba los subtítulos automáticos de YouTube y la fase de
+  letras veía “ya tiene letras” sin buscar. Ni el motor ni el respaldo
+  descargan ya subtítulos: la única fuente es la búsqueda en todas las
+  plataformas configuradas.
+
+### Added
+
+- **Barra de progreso de la fase de letras** (`py_core lyrics
+  --progress`, en stderr): se actualiza al terminar cada pista con el
+  conteo real encontradas/no/total, sin entremezclarse con los mensajes
+  por pista.
+- **`LYRICS_PROVIDERS=all` por defecto:** LRCLIB + Musixmatch + NetEase
+  + Megalobiz + Genius, con salida temprana en cuanto una fuente da
+  letra sincronizada (antes se consultaban todas por cada pista). Los
+  valores antiguos (`lrclib`, `multiweb`, `lrclib,multiweb`) siguen
+  siendo válidos.
+
+### Changed
+
+- **La búsqueda de letras es solo artista principal + nombre de
+  canción.** `clean_artist` conserva únicamente el artista principal
+  (corta en `,`, `;`, `&`, `x`, `feat.`/`ft.`/`featuring`) y ya no se
+  adjunta el artista `feat.` a la consulta; `clean_title` elimina más
+  basura (`- Official Video`, `(Official Lyric Video)`, `[MV]`,
+  `(Audio)`, `- Lyrics`, `- Remastered 2023`, `[id]` corto al final…).
+- Sin metadatos en los tags, el artista/título se recuperan del nombre
+  de archivo en vez de saltar la pista; se elimina la consulta a
+  MusicBrainz que reescribía los términos de búsqueda.
+
 ## [Letras sincronizadas palabra por palabra] - Unreleased
 
 ### Added

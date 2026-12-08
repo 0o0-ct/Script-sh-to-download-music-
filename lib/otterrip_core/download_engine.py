@@ -175,10 +175,25 @@ def _format_eta(seconds: float) -> str:
         return f"{hours}h{minutes}m"
 
 
+_EMIT_LOCK = threading.Lock()
+
+# Minimum gap between two progress events for the same track.  yt-dlp
+# fires its progress hook on every received chunk; forwarding all of
+# them would flood the shell side (which parses each line) and the bar
+# would lag minutes behind the real download.  One event per integer
+# percent (and at most every 0.5 s) keeps the bar in sync cheaply.
+PROGRESS_MIN_INTERVAL = 0.5
+
+
 def _emit_json(event: dict) -> None:
-    """Emit a JSON line to stdout for bash integration."""
+    """Emit a JSON line to stdout for bash integration.
+
+    Serialised through a lock: parallel workers must never interleave
+    partial lines, or the shell would lose events entirely.
+    """
     line = json.dumps(event, ensure_ascii=False)
-    print(line, flush=True)
+    with _EMIT_LOCK:
+        print(line, flush=True)
 
 
 # ─── Download Engine ────────────────────────────────────────────────────────
@@ -253,10 +268,20 @@ class DownloadEngine:
         self._global_total: int = 0
         self._global_lock = threading.Lock()
 
+        # Progress-event throttle: entry index -> (monotonic ts, int %)
+        self._progress_last: Dict[int, tuple[float, int]] = {}
+        self._progress_lock = threading.Lock()
+
     def _build_ytdlp_opts(self) -> dict:
         """Build yt-dlp options dict."""
         opts: Dict[str, Any] = {
-            "outtmpl": str(self.dest / "%(artist)s - %(title)s.%(ext)s"),
+            # El ID se conserva hasta clean_filenames para que verify-session
+            # pueda emparejar el manifiesto con el archivo descargado.
+            # artist suele venir vacío en YouTube ("NA - ..." como nombre):
+            # uploader/creator son el fallback real del canal.
+            "outtmpl": str(
+                self.dest / "%(artist,uploader,creator)s - %(title)s [%(id)s].%(ext)s"
+            ),
             "quiet": True,
             # El script dibuja una única barra fija: ningún mensaje de yt-dlp
             # debe mezclarse con los eventos JSON (ni en stdout ni en stderr).
@@ -312,10 +337,13 @@ class DownloadEngine:
         if self.archive_path:
             opts["download_archive"] = self.archive_path
 
-        # Lyrics
-        if self.fetch_lyrics:
-            opts["writelyrics"] = True
-            opts["embedlyrics"] = True
+        # Lyrics are NOT taken from YouTube captions here: the
+        # post-download lyrics phase (``py_core lyrics``) searches every
+        # configured provider and embeds the synced lyrics itself, for
+        # engine and bash-fallback downloads alike.  ``fetch_lyrics`` is
+        # kept in the constructor/CLI for compatibility; embedding
+        # YouTube's own captions here would make that phase skip the
+        # track ("already has lyrics") with auto-generated text.
 
         # Metadata
         opts["embedmetadata"] = True
@@ -461,6 +489,24 @@ class DownloadEngine:
 
         if status == "downloading":
             percent = (downloaded / total * 100) if total > 0 else 0
+            pct_int = int(percent)
+            now = time.monotonic()
+            with self._progress_lock:
+                last = self._progress_last.get(index)
+                if (
+                    last is not None
+                    and pct_int == last[1]
+                    and now - last[0] < PROGRESS_MIN_INTERVAL
+                ):
+                    return
+                if (
+                    last is not None
+                    and pct_int != last[1]
+                    and now - last[0] < PROGRESS_MIN_INTERVAL
+                    and pct_int < 100
+                ):
+                    return
+                self._progress_last[index] = (now, pct_int)
             _emit_json(
                 {
                     "type": "progress",
@@ -567,6 +613,27 @@ class DownloadEngine:
                     info = ydl.extract_info(entry.url, download=True)
 
                     if info is None:
+                        # yt-dlp returns None when match_filter rejects the
+                        # entry (duration outside the configured band):
+                        # that is a skip, not a retryable error.
+                        if entry.duration is not None and not (
+                            self.dur_min <= entry.duration <= self.dur_max
+                        ):
+                            _emit_json(
+                                {
+                                    "type": "finished",
+                                    "index": entry.index,
+                                    "title": entry.title,
+                                    "status": "skipped",
+                                    "id": entry.id,
+                                    "error": "duration outside configured band",
+                                }
+                            )
+                            return DownloadResult(
+                                entry=entry,
+                                status="skipped",
+                                attempts=attempt,
+                            )
                         last_error = "No se pudo extraer información"
                         continue
 
@@ -580,14 +647,21 @@ class DownloadEngine:
                         attempts=attempt,
                     )
 
-                    # Emit finished event
+                    # Emit finished event.  Prefer the metadata yt-dlp
+                    # resolved for this download over the flat-playlist
+                    # snapshot (which often lacks artist/title): the
+                    # shell builds the session manifest from these fields.
                     _emit_json(
                         {
                             "type": "finished",
                             "index": entry.index,
-                            "title": entry.title,
+                            "title": info.get("title") or entry.title,
                             "status": "ok",
                             "filename": os.path.basename(filename) if filename else "",
+                            "filepath": filename,
+                            "id": info.get("id") or entry.id,
+                            "artist": info.get("artist") or info.get("uploader") or entry.artist,
+                            "album": info.get("album") or entry.album,
                         }
                     )
 
@@ -596,6 +670,24 @@ class DownloadEngine:
             except Exception as exc:
                 error_msg = str(exc)
                 last_error = error_msg
+                # Duration-filter rejection surfaces as an exception in
+                # some yt-dlp versions: count it as skipped, no retry.
+                if "does not pass filter" in error_msg.lower():
+                    _emit_json(
+                        {
+                            "type": "finished",
+                            "index": entry.index,
+                            "title": entry.title,
+                            "status": "skipped",
+                            "id": entry.id,
+                            "error": error_msg[:200],
+                        }
+                    )
+                    return DownloadResult(
+                        entry=entry,
+                        status="skipped",
+                        attempts=attempt,
+                    )
                 category, retryable = classify_error(error_msg)
 
                 _emit_json(
@@ -662,6 +754,19 @@ class DownloadEngine:
         """
         import glob as _glob
         import os as _os
+
+        # Deterministic hit first: the output template embeds "[<id>]", so
+        # the file belonging to THIS entry is findable by exact tag even
+        # with several workers finishing at the same instant (the
+        # newest-file heuristic below can pick a neighbour's file).
+        if entry.id:
+            tag = f"[{entry.id}]"
+            try:
+                for child in sorted(self.dest.iterdir()):
+                    if child.is_file() and tag in child.name:
+                        return str(child)
+            except OSError:
+                pass
 
         patterns: List[str] = []
         if entry.artist and entry.title:

@@ -618,8 +618,56 @@ inyeccion"
 
 # ── Cascada de proveedores de letras ───────────────────────────
 
-@test "los proveedores por defecto son lrclib y multiweb" {
-    [ "$LYRICS_PROVIDERS" = "lrclib,multiweb" ]
+@test "los proveedores por defecto son todas las fuentes" {
+    [ "$LYRICS_PROVIDERS" = "all" ]
+}
+
+@test "config_validate_value acepta todas las fuentes y rechaza inventos" {
+    run config_validate_value providers - "all"
+    [ "$status" -eq 0 ]
+    run config_validate_value providers - "lrclib,musixmatch,genius"
+    [ "$status" -eq 0 ]
+    run config_validate_value providers - "lrclib,multiweb"
+    [ "$status" -eq 0 ]
+    run config_validate_value providers - "fuenteinventada"
+    [ "$status" -ne 0 ]
+    run config_validate_value providers - ""
+    [ "$status" -ne 0 ]
+}
+
+@test "draw_download_progress acepta porcentaje global explícito" {
+    run draw_download_progress 1 4 1 0 0 3 62
+    [ "$status" -eq 0 ]
+    run draw_download_progress 1 4 1 0 0 3 999
+    [ "$status" -eq 0 ]
+}
+
+@test "_run_engine_download sincroniza conteos y manifiesto con eventos en paralelo" {
+    # Stub del motor: progreso entrelazado de 2 pistas que terminan en
+    # orden inverso; el manifiesto y JOB_* deben salir coherentes.
+    py_core() {
+        if [[ "${1:-}" == "download" && "${3:-}" == "--help" ]]; then
+            return 0
+        fi
+        cat <<'EOF'
+{"type": "playlist_extracted", "total": 2}
+{"type": "download_start", "total": 2, "workers": 2}
+{"type": "progress", "index": 1, "title": "Tema Uno", "percent": 40.0, "speed": "1.0MB/s", "eta": "2s"}
+{"type": "progress", "index": 2, "title": "Tema Dos", "percent": 80.0, "speed": "2.0MB/s", "eta": "1s"}
+{"type": "finished", "index": 2, "title": "Tema Dos", "status": "ok", "filepath": "/tmp/dos.mp3", "id": "id2", "artist": "Artista", "album": ""}
+{"type": "progress", "index": 1, "title": "Tema Uno", "percent": 90.0, "speed": "1.0MB/s", "eta": "0s"}
+{"type": "finished", "index": 1, "title": "Tema Uno", "status": "ok", "filepath": "/tmp/uno.mp3", "id": "id1", "artist": "Artista", "album": ""}
+{"type": "summary", "total": 2, "ok": 2, "errors": 0, "skipped": 0, "cancelled": 0}
+EOF
+    }
+    mkdir -p "$TEST_ROOT/dest"
+    run _run_engine_download "https://example.com/x" "$TEST_ROOT/dest" "$TEST_ROOT/session.final"
+    [ "$status" -eq 0 ]
+    [ "$JOB_OK" = "2" ]
+    [ "$JOB_ERRORS" = "0" ]
+    [[ "$output" == *"[2/2]"* ]]
+    grep -q '"filepath": "/tmp/uno.mp3"' "$TEST_ROOT/session.final"
+    grep -q '"filepath": "/tmp/dos.mp3"' "$TEST_ROOT/session.final"
 }
 
 @test "merge_lyrics_summary combina los dos resúmenes" {

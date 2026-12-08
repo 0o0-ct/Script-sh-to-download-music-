@@ -64,14 +64,26 @@ El archivo de distribución `packages/otterrip-backend-v8.0.0.tar.gz` contiene
 `lib/` y `requirements.txt`. El script solo acepta el SHA-256 incluido para esa
 versión y obtiene el paquete desde la etiqueta inmutable `v8.0.0`.
 
-La búsqueda de letras usa LRCLIB y, como respaldo, Musixmatch, NetEase,
-Megalobiz y Genius mediante `syncedlyrics`. Las fuentes Multi-Web buscan letras
-sincronizadas o planas según la preferencia seleccionada; LRCLIB también puede
-devolver ambos formatos. La configuración predeterminada busca e
-incrusta letras al terminar las descargas, con concurrencia limitada por
-`PARALLEL_JOBS` (1-32). KuGou, BiniLyrics, PaxSenix, Unison y YouTube
-Music/Captions no se anuncian como compatibles porque no están expuestos por
-la versión integrada de `syncedlyrics`.
+La búsqueda de letras usa **todas las fuentes disponibles** por defecto
+(`LYRICS_PROVIDERS=all`): LRCLIB (adaptador propio) y, mediante
+`syncedlyrics`, Musixmatch, NetEase, Megalobiz y Genius. La cascada se
+detiene en cuanto una fuente devuelve letra sincronizada (si solo hay
+plana, sigue buscando una sincronizada y, en el segundo intento, acepta
+la plana). Deezer y Lyricsify existen en la librería pero su
+`syncedlyrics.search` no los expone, así que no se anuncian.
+
+La búsqueda se hace **solo con el artista principal y el nombre de la
+canción**: los colaboradores (`feat.`, `&`, listas separadas por comas)
+y la basura de YouTube/YouTube Music (`(Official Video)`, `- Lyrics`,
+`[MV]`, `[id]`, sufijos `- Topic`, etc.) se eliminan antes de consultar.
+
+El progreso está sincronizado con la descarga real en canción,
+playlist y álbum: una única barra muestra el avance agregado de todas
+las pistas en vuelo (bytes descargados + pistas terminadas), con
+velocidad y ETA de la pista activa. Al terminar la descarga, el
+programa pasa automáticamente a buscar e incrustar las letras de cada
+pista, con su propia barra de progreso por pista procesada. La
+concurrencia de ambas fases está limitada por `PARALLEL_JOBS` (1-32).
 
 Para publicar una versión nueva:
 

@@ -252,11 +252,14 @@ class TestYtDlpOpts:
             assert opts["download_archive"] == "/tmp/archive.txt"
 
     def test_lyrics_in_opts(self):
+        # Lyrics are owned by the post-download lyrics phase (all
+        # providers): YouTube captions must not be embedded by the
+        # download engine, or that phase would skip the track.
         with tempfile.TemporaryDirectory() as tmpdir:
             engine = DownloadEngine(dest=tmpdir, fetch_lyrics=True)
             opts = engine._build_ytdlp_opts()
-            assert opts["writelyrics"] is True
-            assert opts["embedlyrics"] is True
+            assert opts.get("embedlyrics", False) is False
+            assert opts.get("writelyrics", False) is False
 
     def test_proxy_in_opts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -378,6 +381,44 @@ class TestDownloadWithMockedYtDlp:
 
     @patch("otterrip_core.download_engine.HAS_YT_DLP", True)
     @patch("otterrip_core.download_engine.yt_dlp")
+    def test_duration_filtered_entry_is_skipped_not_error(self, mock_ytdlp, capsys):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mock_ydl = MagicMock()
+            mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
+            mock_ydl.__exit__ = MagicMock(return_value=False)
+            # match_filter rejection: yt-dlp returns None from extract_info.
+            mock_ydl.extract_info = MagicMock(return_value=None)
+            mock_ytdlp.YoutubeDL = MagicMock(return_value=mock_ydl)
+
+            engine = DownloadEngine(dest=tmpdir, workers=1, dur_min=60, dur_max=480)
+            entry = DownloadEntry(
+                url="https://example.com/1",
+                index=1,
+                title="Too Short",
+                duration=10,
+                id="abc123",
+            )
+            result = engine._worker_download(entry, worker_id=1)
+            assert result.status == "skipped"
+
+    def test_find_downloaded_file_prefers_id_tag_over_newest(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir)
+            mine = Path(tmpdir) / "Artist - Song [abc123].mp3"
+            other = Path(tmpdir) / "Artist - Song [other99].mp3"
+            mine.write_bytes(b"x")
+            other.write_bytes(b"x")  # newest, matches the name patterns
+            entry = DownloadEntry(
+                url="https://example.com/1",
+                index=1,
+                title="Song",
+                artist="Artist",
+                id="abc123",
+            )
+            assert engine._find_downloaded_file(entry) == str(mine)
+
+    @patch("otterrip_core.download_engine.HAS_YT_DLP", True)
+    @patch("otterrip_core.download_engine.yt_dlp")
     def test_cancelled_download(self, mock_ytdlp, capsys):
         with tempfile.TemporaryDirectory() as tmpdir:
             engine = DownloadEngine(dest=tmpdir, workers=1)
@@ -420,6 +461,35 @@ class TestProgressHook:
             assert event["type"] == "progress"
             assert event["percent"] == 50.0
             assert event["index"] == 1
+
+    def test_progress_hook_throttles_repeated_percents(self, capsys):
+        """Repeated hooks at the same % inside the interval emit once;
+        after the interval the next hook emits again (heartbeat)."""
+        import time as _time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir)
+            engine._total_entries = 1
+            entry = DownloadEntry(url="https://example.com/1", index=1, title="Test")
+            data = {
+                "status": "downloading",
+                "downloaded_bytes": 500000,
+                "total_bytes": 1000000,
+                "speed": 150000,
+                "eta": 3,
+                "filename": "/tmp/test.mp3",
+            }
+            engine._progress_hook(data, entry)
+            first = capsys.readouterr().out.strip()
+            assert len(first.splitlines()) == 1
+
+            engine._progress_hook(data, entry)
+            engine._progress_hook(data, entry)
+            assert capsys.readouterr().out.strip() == ""
+
+            engine._progress_last[1] = (_time.monotonic() - 10.0, 50)
+            engine._progress_hook(data, entry)
+            assert len(capsys.readouterr().out.strip().splitlines()) == 1
 
     def test_progress_hook_finished(self, capsys):
         with tempfile.TemporaryDirectory() as tmpdir:

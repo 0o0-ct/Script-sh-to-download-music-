@@ -28,7 +28,7 @@ readonly DEPS_CACHE_TTL=86400           # Validez de la caché de dependencias (
 readonly URL_COUNT_TTL=300              # Validez de la caché de conteo de playlist (s)
 readonly DETECT_TIMEOUT=65              # Límite global de detección de URL (s)
 readonly DETECT_PY_TIMEOUT=50           # Límite interno del subprocess de detección (s)
-readonly PROGRESS_POLL_INTERVAL=2       # Segundos entre sondeos del progreso paralelo
+readonly PROGRESS_POLL_INTERVAL=1       # Segundos entre sondeos del progreso paralelo
 readonly YTDLP_MIN_VERSION="2026.06.30" # Versión mínima de yt-dlp (YouTube cambia frecuentemente)
 
 # SIGPIPE ignorado: así un pipe cerrado (p. ej. `| head -1`) no mata el script
@@ -51,7 +51,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
 LIB_DIR="$SCRIPT_DIR/lib"
 REQUIREMENTS_FILE="$SCRIPT_DIR/requirements.txt"
-BACKEND_SHA256="15d26ed34e6fc6bb9ad88ad183fe43bff53149da6fe5dca3b4499fbddd40ccd4"
+BACKEND_SHA256="ca0f8eb4a2e2f79ad5e3fa8d4fb1b0b4dda48d5e72b6cc5e9244ea419649c669"
 BACKEND_ARCHIVE_URL="https://raw.githubusercontent.com/0o0-ct/Script-sh-to-download-music-/v${OTTERRIP_VERSION}/packages/otterrip-backend-v${OTTERRIP_VERSION}.tar.gz"
 
 # ── Directorios XDG (los valores relativos se ignoran, según la especificación)
@@ -682,7 +682,10 @@ FETCH_LYRICS=true
 LYRICS_MODE="embed"
 LRCLIB_HOST="https://lrclib.net"
 LYRICS_LANG=""
-LYRICS_PROVIDERS="lrclib,multiweb"
+# "all" = LRCLIB + Musixmatch + NetEase + Megalobiz + Genius (todas las
+# fuentes que expone syncedlyrics.search). Se detiene en la primera
+# letra sincronizada encontrada.
+LYRICS_PROVIDERS="all"
 LYRICS_PREFER_SYNCED=true
 LYRICS_AUTO_ALIGN=true
 LYRICS_UPGRADE_PLAIN=false
@@ -1111,7 +1114,8 @@ is_bool() { [[ "${1-}" == "true" || "${1-}" == "false" ]]; }
 #   enum     → uno de los valores separados por comas
 #   host     → URL http(s) válida
 #   lang     → código de idioma de 2 letras (o vacío)
-#   providers→ lrclib | multiweb | lrclib,multiweb
+#   providers→ all | lrclib | multiweb | musixmatch | netease | megalobiz
+#             | genius | combinaciones separadas por comas de las anteriores
 #   browser  → nombre de navegador seguro
 #   path     → ruta existente (o vacío)
 #   folder   → carpeta de destino (sin tabuladores)
@@ -1127,7 +1131,7 @@ declare -gA CONFIG_SCHEMA=(
 	[LYRICS_MODE]="enum:embed,file:embed"
 	[LRCLIB_HOST]="host:-:https://lrclib.net"
 	[LYRICS_LANG]="lang:-:"
-	[LYRICS_PROVIDERS]="providers:-:lrclib,multiweb"
+	[LYRICS_PROVIDERS]="providers:-:all"
 	[LYRICS_PREFER_SYNCED]="bool:-:true"
 	[LYRICS_AUTO_ALIGN]="bool:-:true"
 	[LYRICS_UPGRADE_PLAIN]="bool:-:false"
@@ -1185,7 +1189,18 @@ config_validate_value() {
 		[[ "$value" =~ ^([a-z]{2})?$ ]] || return 1
 		;;
 	providers)
-		case "$value" in lrclib | multiweb | lrclib,multiweb) ;; *) return 1 ;; esac
+		# Cada token debe ser una fuente conocida; "all" equivale a todas.
+		local tok=""
+		local -a _ptoks=()
+		[[ -n "$value" ]] || return 1
+		local IFS=','
+		read -r -a _ptoks <<<"$value"
+		for tok in "${_ptoks[@]}"; do
+			case "$tok" in
+			all | lrclib | multiweb | musixmatch | netease | megalobiz | genius) ;;
+			*) return 1 ;;
+			esac
+		done
 		;;
 	browser)
 		# Admite "firefox", "chrome" y también perfiles explícitos con ruta:
@@ -1602,11 +1617,11 @@ PYEOF
 }
 
 provider_label() {
-	local base="LRCLIB"
+	local base="Todas las fuentes"
 	case "$LYRICS_PROVIDERS" in
 	lrclib) base="LRCLIB" ;;
 	multiweb) base="Multi-Web" ;;
-	*) base="LRCLIB + Multi-Web" ;;
+	all) base="Todas (LRCLIB+Musixmatch+NetEase+Megalobiz+Genius)" ;;
 	esac
 	if [[ "$SYNCEDLYRICS_AVAILABLE" != "true" && "$LYRICS_PROVIDERS" != "lrclib" ]]; then
 		base="$base (falta el buscador web; opción 7)"
@@ -2375,6 +2390,8 @@ process_lyrics() {
 	fi
 	lyrics_common_args
 	local -a args=(lyrics "$dir" "$fmt" "${LYRICS_ARGS[@]}" --jobs "$PARALLEL_JOBS")
+	# Barra de progreso de letras en stderr (solo con terminal real).
+	[[ -t 2 ]] && args+=(--progress)
 	[[ -n "$session_file" ]] && args+=(--session "$session_file")
 	[[ -n "$summary_file" ]] && args+=(--summary "$summary_file")
 	py_core "${args[@]}" || rc=$?
@@ -2397,10 +2414,13 @@ process_lyrics() {
 			done
 			local retry_summary="${summary_file}.plain"
 			local -a retry=(lyrics "$dir" "$fmt" "${plain_args[@]}" --jobs "$PARALLEL_JOBS" --plain-ok)
+			[[ -t 2 ]] && retry+=(--progress)
 			[[ -n "$session_file" ]] && retry+=(--session "$session_file")
 			retry+=(--summary "$retry_summary")
 			echo -e "  ${DIM}· Segundo intento (letra plana) en ${pending} pista(s) sin letras...${NC}"
-			py_core "${retry[@]}" >/dev/null 2>&1 || true
+			# stdout se descarta (resumen duplicado); stderr queda visible
+			# para que la barra de progreso del reintento se vea.
+			py_core "${retry[@]}" >/dev/null || true
 			merge_lyrics_summary "$summary_file" "$retry_summary"
 			rm -f -- "$retry_summary" 2>/dev/null || true
 		fi
@@ -2471,7 +2491,7 @@ menu_reset_defaults() {
 	LYRICS_AUTO_ALIGN="true"
 	LYRICS_SYNC_LEVEL="line"
 	LYRICS_EMBED_STYLE="lrc"
-	LYRICS_PROVIDERS="lrclib,multiweb"
+	LYRICS_PROVIDERS="all"
 	LYRICS_SIDECAR="true"
 	LYRICS_UPGRADE_PLAIN="false"
 	LYRICS_MIN_CONFIDENCE="0"
@@ -3311,13 +3331,14 @@ menu_lyrics() {
 			sleep 1
 			;;
 		9)
-			echo -e "  ${CYAN}1)${NC} Solo LRCLIB   ${CYAN}2)${NC} LRCLIB + Multi-Web   ${CYAN}3)${NC} Solo Multi-Web"
+			echo -e "  ${CYAN}1)${NC} Todas las fuentes   ${CYAN}2)${NC} Solo LRCLIB   ${CYAN}3)${NC} LRCLIB + Multi-Web   ${CYAN}4)${NC} Solo Multi-Web"
 			local pv=""
 			read -rp "  Opción: " pv || return 0
 			case "$pv" in
-			1) LYRICS_PROVIDERS="lrclib" ;;
-			2) LYRICS_PROVIDERS="lrclib,multiweb" ;;
-			3) LYRICS_PROVIDERS="multiweb" ;;
+			1) LYRICS_PROVIDERS="all" ;;
+			2) LYRICS_PROVIDERS="lrclib" ;;
+			3) LYRICS_PROVIDERS="lrclib,multiweb" ;;
+			4) LYRICS_PROVIDERS="multiweb" ;;
 			*) echo -e "  ${RED}Inválido.${NC}" ;;
 			esac
 			sleep 0.8
@@ -3451,7 +3472,10 @@ menu_guide() {
 # ═══════════════════════════════════════════════════════════════
 draw_download_progress() {
 	local done="${1:-0}" total="${2:-0}" ok="${3:-0}" err="${4:-0}" skip="${5:-0}" jobs="${6:-1}"
-	local width=26 filled=0 i bar=""
+	# $7 (opcional): % global ya calculado por el llamante (incluye el
+	# avance de las pistas en curso).  Sin él se deriva de done/total.
+	local pct_override="${7:-}"
+	local width=26 filled=0 i bar="" pct=0
 	# Todos los contadores deben ser enteros no negativos: se descartan los
 	# valores corruptos en lugar de provocar una división por cero.
 	done="${done:-0}"
@@ -3468,15 +3492,19 @@ draw_download_progress() {
 	is_nonneg_int "$jobs" || jobs=1
 	((total <= 0)) && return 0
 	((done > total)) && done=$total
-	filled=$((done * width / total))
+	pct=$((done * 100 / total))
+	if is_nonneg_int "$pct_override" && ((pct_override <= 100)); then
+		pct="$pct_override"
+	fi
+	filled=$((pct * width / 100))
 	((filled > width)) && filled=$width
 	((filled < 0)) && filled=0
 	for ((i = 0; i < width; i++)); do
 		if ((i < filled)); then bar+="█"; else bar+="░"; fi
 	done
 	[[ -t 1 ]] || return 0
-	printf '\r\033[K  [%s] %d/%d | OK:%d ERR:%d SKIP:%d | %d worker(s)' \
-		"$bar" "$done" "$total" "$ok" "$err" "$skip" "$jobs"
+	printf '\r\033[K  [%s] %3d%% %d/%d | OK:%d ERR:%d SKIP:%d | %d worker(s)' \
+		"$bar" "$pct" "$done" "$total" "$ok" "$err" "$skip" "$jobs"
 }
 
 # Worker de descarga en paralelo: procesa un tramo de la colección.
@@ -3489,7 +3517,8 @@ _parallel_worker() {
 		"${COMMON_FLAGS[@]}"
 		"$plflag"
 		--playlist-items "$start-$end"
-		--no-progress
+		--progress
+		--newline
 		--print-to-file "$SESSION_PRINT_TEMPLATE" "$session"
 		-o "$outtpl"
 		--
@@ -3615,11 +3644,23 @@ run_parallel_download() {
 	fi
 
 	local ok=0 errors=0 skipped=0 finished=0 alive=0
-	local prev_logs_size=0
+	local prev_logs_size=0 last_agg=0 agg_pct=0 active_sum=0 wpct="" wlog=""
 	while true; do
 		ok=0
 		for sf in "${worker_sessions[@]}"; do
 			ok=$((ok + $(count_lines "$sf")))
+		done
+		# Avance de las pistas EN CURSO (último % de cada log de worker):
+		# sin esto la barra solo se movía al terminar cada pista.
+		active_sum=0
+		for wlog in "${worker_logs[@]}"; do
+			[[ -f "$wlog" ]] || continue
+			wpct="$(tail -n 8 -- "$wlog" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)?%' | tail -n 1)"
+			wpct="${wpct%%.*}"
+			wpct="${wpct//[^0-9]/}"
+			if [[ "$wpct" =~ ^[0-9]+$ ]] && ((wpct < 100)); then
+				active_sum=$((active_sum + wpct))
+			fi
 		done
 		# Optimización: evitar recount (grep/sort -u) sobre todos los logs en
 		# cada iteración si su tamaño total no ha cambiado desde el anterior.
@@ -3633,7 +3674,11 @@ run_parallel_download() {
 		fi
 		finished=$((ok + errors + skipped))
 		((finished > total)) && finished=$total
-		draw_download_progress "$finished" "$total" "$ok" "$errors" "$skipped" "${#worker_pids[@]}"
+		agg_pct=$(((finished * 100 + active_sum) / total))
+		((agg_pct > 100)) && agg_pct=100
+		((agg_pct < last_agg)) && agg_pct=$last_agg
+		last_agg=$agg_pct
+		draw_download_progress "$finished" "$total" "$ok" "$errors" "$skipped" "${#worker_pids[@]}" "$agg_pct"
 		if queue_cancelled; then
 			for pid in "${worker_pids[@]}"; do kill_tree "$pid" TERM; done
 			JOB_CANCELLED=true
@@ -3732,9 +3777,11 @@ build_common_flags() {
 		--match-filter "duration > $DUR_MIN & duration <= $DUR_MAX"
 		--download-archive "$archive"
 	)
-	if [[ "$FETCH_LYRICS" == "true" ]]; then
-		COMMON_FLAGS+=(--write-subs --sub-langs "es,en" --sub-format "lrc/best" --convert-subs lrc)
-	fi
+	# Sin subtítulos de YouTube: las letras las busca e incrusta la fase
+	# de letras (todas las plataformas configuradas) tras la descarga.
+	# Descargarlos aquí dejaría captions automáticos junto al audio y
+	# la fase los tomaría por "ya tiene letras" sin buscar la versión
+	# sincronizada real.
 	if [[ -n "$PP_VALUE" ]]; then
 		COMMON_FLAGS+=(--postprocessor-args "$PP_VALUE")
 	fi
@@ -4279,30 +4326,82 @@ _run_engine_download() {
 		return 1
 	fi
 
-	# Construir flags opcionales (array: las rutas pueden tener espacios)
+	# Construir flags opcionales (array: las rutas pueden tener espacios).
+	# --archive: sin él el motor re-descargaba lo ya tenido en cada pasada.
+	extra_flags+=(--archive "$archive")
 	[[ "$FETCH_LYRICS" != "true" ]] && extra_flags+=(--no-lyrics)
 	[[ -n "$OTTERRIP_PROXY" ]] && extra_flags+=(--proxy "$OTTERRIP_PROXY")
 	[[ -n "$COOKIES_BROWSER" ]] && extra_flags+=(--cookies-from-browser "$COOKIES_BROWSER")
 	[[ -n "$COOKIES_FILE" ]] && extra_flags+=(--cookies "$COOKIES_FILE")
 
 	# Procesar los eventos JSON del motor EN TIEMPO REAL.
-	# Una sola línea FIJA, monotónica: se calcula con el avance agregado de
-	# todas las pistas activas para que nunca retroceda ni "parpadee".
+	# La barra es el avance AGREGADO real: suma del % de TODAS las pistas
+	# (las terminadas cuentan 100), dividida entre el total.  En paralelo
+	# da igual qué pista vaya por delante: la suma refleja los bytes ya
+	# descargados en todas ellas, y nunca retrocede.  Los campos numéricos
+	# se extraen en Bash puro (sin lanzar python3 por evento: hacerlo
+	# desincronizaba la barra segundos/minutos respecto a la descarga).
 	local engine_ok=0 engine_errors=0 engine_skipped=0 engine_cancelled=0
-	local line="" total_items=0 done_items=0 last_agg=-1 last_done=-1
+	local line="" total_items=0 done_items=0
+	local last_agg=-1 last_done=-1
+	local cur_title="" cur_speed="" cur_eta="" phase="Descarga"
+	local vals="" f_status="" f_idx="" f_path="" f_id="" f_title="" f_artist="" f_album="" f_error=""
+	local ev_idx="" ev_pct="" ev_num=""
 	declare -A track_pct=()
-	local -a deferred_errors=()
+	local -a deferred_errors=() finished_entries=()
+	local bar_is_tty=false
+	[[ -t 1 ]] && bar_is_tty=true
+
+	# Extrae un campo string de $line sin procesos externos (solo para
+	# eventos de progreso/análisis: valores cortos y sin ambigüedad).
+	_engine_json_str() {
+		local key="${1-}" val=""
+		if [[ "$line" =~ \"$key\"[[:space:]]*:[[:space:]]*\"((\\.|[^\"\\])*)\" ]]; then
+			val="${BASH_REMATCH[1]}"
+			val="${val//\\t/ }"
+			val="${val//\\\//\/}"
+			val="${val//\\\"/\"}"
+			val="${val//\\\\/\\}"
+			printf '%s' "$val"
+		fi
+	}
+
+	# Extrae un campo numérico de $line (entero o decimal).
+	_engine_json_num() {
+		local key="${1-}"
+		if [[ "$line" =~ \"$key\"[[:space:]]*:[[:space:]]*(-?[0-9][0-9.]*) ]]; then
+			printf '%s' "${BASH_REMATCH[1]}"
+		fi
+	}
 
 	draw_bar() {
-		local agg="$1" bar=""
-		# Solo redibujar si avanzó el porcentaje o el contador de pistas:
-		# nunca retrocede, pero el (x/y) sí se actualiza al terminar cada una.
-		(( agg == last_agg && done_items == last_done )) && return 0
-		(( agg < last_agg )) && agg=$last_agg
+		((total_items > 0)) || return 0
+		local sum=0 v=0 agg=0 i=0 filled=0 bar=""
+		for v in "${track_pct[@]+"${track_pct[@]}"}"; do
+			sum=$((sum + v))
+		done
+		agg=$((sum / total_items))
+		((agg > 100)) && agg=100
+		((agg < 0)) && agg=0
+		# Monotonicidad: el % mostrado jamás retrocede.
+		((agg < last_agg)) && agg=$last_agg
+		((agg == last_agg && done_items == last_done)) && return 0
 		last_agg=$agg
 		last_done=$done_items
-		(( agg >= 2 )) && bar=$(printf '█%.0s' $(seq 1 $((agg / 2))))
-		printf '\r\033[2K  Descarga [%-40s] %3d%% (%d/%d)' "$bar" "$agg" "$done_items" "$total_items"
+		# Sin TTY no se dibuja: el llamante imprime un hito por pista.
+		[[ "$bar_is_tty" == "true" ]] || return 0
+		filled=$((agg * 40 / 100))
+		for ((i = 0; i < 40; i++)); do
+			if ((i < filled)); then bar+="█"; else bar+="░"; fi
+		done
+		local suffix=""
+		if [[ -n "$cur_title" && $agg -lt 100 ]]; then
+			suffix=" · ${cur_title:0:36}"
+			[[ -n "$cur_speed" ]] && suffix+=" · $cur_speed"
+			[[ -n "$cur_eta" ]] && suffix+=" · ETA $cur_eta"
+		fi
+		printf '\r\033[2K  %s [%s] %3d%% (%d/%d)%s' \
+			"$phase" "$bar" "$agg" "$done_items" "$total_items" "$suffix"
 	}
 
 	# FIFO con PID registrado: así el trap de INT/TERM puede matar al motor
@@ -4328,49 +4427,82 @@ _run_engine_download() {
 
 	while IFS= read -r line; do
 		[[ -z "$line" ]] && continue
-		local event_type
-		event_type=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('type',''))" 2>/dev/null) || continue
+		local event_type=""
+		event_type="$(_engine_json_str type)"
 
 		case "$event_type" in
-		download_start)
-			total_items=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('total',0))" 2>/dev/null) || total_items=0
-			[[ "$total_items" =~ ^[0-9]+$ ]] || total_items=0
-			draw_bar 0
+		download_start | playlist_extracted)
+			ev_num="$(_engine_json_num total)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && total_items="$ev_num"
+			if [[ "$event_type" == "playlist_extracted" ]]; then
+				phase="Analizando"
+			else
+				phase="Descarga"
+			fi
+			draw_bar
 			;;
 		progress)
-			local idx pct sum=0 k agg
-			idx=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('index',''))" 2>/dev/null) || idx=""
-			pct=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('percent',0))" 2>/dev/null) || true
-			[[ "$idx" =~ ^[0-9]+$ && -n "$pct" && "$pct" =~ ^[0-9] ]] || continue
-			track_pct["$idx"]="${pct%%.*}"
-			(( total_items > 0 )) || continue
-			for k in "${track_pct[@]}"; do sum=$((sum + k)); done
-			agg=$((sum / total_items))
-			(( agg > 100 )) && agg=100
-			draw_bar "$agg"
+			ev_idx="$(_engine_json_num index)"
+			ev_pct="$(_engine_json_num percent)"
+			[[ "$ev_idx" =~ ^[0-9]+$ && -n "$ev_pct" ]] || continue
+			((ev_idx < 1)) && continue
+			ev_pct="${ev_pct%%.*}"
+			[[ "$ev_pct" =~ ^[0-9]+$ ]] || ev_pct=0
+			((ev_pct > 100)) && ev_pct=100
+			# Por pista el % nunca retrocede (la estimación de yt-dlp
+			# puede oscilar entre fragmentos).
+			if ((ev_pct > ${track_pct[$ev_idx]:-0})); then
+				track_pct["$ev_idx"]="$ev_pct"
+			fi
+			cur_title="$(_engine_json_str title)"
+			cur_speed="$(_engine_json_str speed)"
+			cur_eta="$(_engine_json_str eta)"
+			draw_bar
 			;;
 		finished)
-			local f_status
-			f_status=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('status',''))" 2>/dev/null) || true
-			if [[ "$f_status" == "ok" ]]; then
-				engine_ok=$((engine_ok + 1))
-			else
-				engine_errors=$((engine_errors + 1))
+			# Un solo python3 por pista terminada (no por evento de
+			# progreso): parseo JSON exacto para rutas/títulos.
+			vals=$(printf '%s' "$line" | python3 -c 'import sys,json; d=json.loads(sys.stdin.read()); print("\t".join(str(d.get(k,"") or "").replace("\t"," ").replace("\n"," ") for k in ("status","index","filepath","id","title","artist","album","error")))' 2>/dev/null) || vals=""
+			IFS=$'\t' read -r f_status f_idx f_path f_id f_title f_artist f_album f_error <<<"$vals"
+			if [[ "$f_idx" =~ ^[0-9]+$ ]] && ((f_idx >= 1)); then
+				track_pct["$f_idx"]=100
 			fi
+			case "$f_status" in
+			ok)
+				engine_ok=$((engine_ok + 1))
+				if [[ -n "$f_path" ]]; then
+					finished_entries+=("$(python3 -c 'import json,sys; print(json.dumps({"filepath":sys.argv[1],"id":sys.argv[2],"title":sys.argv[3],"artist":sys.argv[4],"album":sys.argv[5]}, ensure_ascii=False))' "$f_path" "$f_id" "$f_title" "$f_artist" "$f_album")")
+				fi
+				;;
+			skipped) engine_skipped=$((engine_skipped + 1)) ;;
+			cancelled) engine_cancelled=$((engine_cancelled + 1)) ;;
+			*)
+				# Solo el fallo definitivo (finished) cuenta y se
+				# muestra; los intentos intermedios no inflan el total.
+				engine_errors=$((engine_errors + 1))
+				[[ -n "$f_error" ]] && deferred_errors+=("${f_title:-pista $f_idx}: $f_error")
+				;;
+			esac
 			done_items=$((done_items + 1))
-			(( total_items > 0 )) && draw_bar "$((done_items * 100 / total_items))"
+			if [[ "$bar_is_tty" != "true" && "$total_items" -gt 0 ]]; then
+				printf '  [%d/%d] %s %s\n' "$done_items" "$total_items" \
+					"$([[ "$f_status" == "ok" ]] && echo '✔' || echo '✘')" "${f_title:-${f_path##*/}}"
+			fi
+			draw_bar
 			;;
 		error)
-			local err_msg
-			err_msg=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('error',''))" 2>/dev/null) || true
-			engine_errors=$((engine_errors + 1))
-			[[ -n "$err_msg" ]] && deferred_errors+=("$err_msg")
+			# Evento por intento: no cuenta ni se muestra (el definitivo
+			# llega como finished/error o en el summary).
+			continue
 			;;
 		summary)
-			engine_ok=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('ok',0))" 2>/dev/null) || engine_ok=0
-			engine_errors=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('errors',0))" 2>/dev/null) || engine_errors=0
-			engine_skipped=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('skipped',0))" 2>/dev/null) || engine_skipped=0
-			engine_cancelled=$(echo "$line" | python3 -c "import sys,json; print(json.loads(sys.stdin.read()).get('cancelled',0))" 2>/dev/null) || engine_cancelled=0
+			# El resumen del motor es la cuenta autoritativa final.
+			ev_num="$(_engine_json_num ok)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_ok="$ev_num"
+			ev_num="$(_engine_json_num errors)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_errors="$ev_num"
+			ev_num="$(_engine_json_num skipped)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_skipped="$ev_num"
+			ev_num="$(_engine_json_num cancelled)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_cancelled="$ev_num"
+			ev_num="$(_engine_json_num total)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && ((ev_num > 0)) && total_items="$ev_num"
+			draw_bar
 			;;
 		esac
 	done <"$fifo"
@@ -4380,7 +4512,8 @@ _run_engine_download() {
 	for p in "${CHILD_PIDS[@]}"; do [[ "$p" == "$engine_pid" ]] || kept+=("$p"); done
 	CHILD_PIDS=("${kept[@]}")
 
-	printf '\n' # cerrar la línea de progreso antes del resumen
+	# Cerrar la línea de progreso antes del resumen (solo si se dibujó).
+	[[ "$bar_is_tty" == "true" ]] && printf '\n'
 	if ((${#deferred_errors[@]} > 0)); then
 		for p in "${deferred_errors[@]}"; do
 			printf '  %s✘%s %s\n' "$RED" "$NC" "$p"
@@ -4391,16 +4524,28 @@ _run_engine_download() {
 	if [[ "$engine_ok" -eq 0 && "$engine_errors" -eq 0 && "$engine_skipped" -eq 0 ]]; then
 		return 1
 	fi
+	if ((engine_ok > 0 && ${#finished_entries[@]} == 0)); then
+		msg_warn "El motor descargó $engine_ok pista(s) pero no devolvió sus rutas; las letras no podrán incrustarse en esta pasada."
+	fi
 
 	# Establecer variables de resultado
 	JOB_OK="$engine_ok"
 	JOB_ERRORS="$engine_errors"
 	JOB_SKIPPED="$engine_skipped"
-	JOB_CANCELLED=$((engine_cancelled > 0))
+	if ((engine_cancelled > 0)); then
+		JOB_CANCELLED=true
+	else
+		JOB_CANCELLED=false
+	fi
 
-	# Crear sesión final vacía para compatibilidad con post_process_session
+	# Manifiesto real: sin esto post_process_session no veía archivos nuevos
+	# y jamás incrustaba letras (Letras encontradas: 0).
 	if [[ -n "$session_final" ]]; then
-		echo "" >"$session_final"
+		if ((${#finished_entries[@]} > 0)); then
+			printf '%s\n' "${finished_entries[@]}" >"$session_final"
+		else
+			: >"$session_final"
+		fi
 	fi
 
 	return 0
@@ -4520,7 +4665,7 @@ _download_job_body() {
 		printf '  Modo:     %sSecuencial%s\n' "$CYAN" "$NC"
 	fi
 	if [[ "$FETCH_LYRICS" == "true" ]]; then
-		printf '  Letras:   %sActivas [%s] (%s)%s\n' "$MAGENTA" "$LRCLIB_HOST" "$LYRICS_MODE" "$NC"
+		printf '  Letras:   %sActivas · %s · %s%s\n' "$MAGENTA" "$(provider_label)" "$LYRICS_MODE" "$NC"
 	fi
 	if [[ "$type_mode" == "album" ]]; then
 		printf '  Álbum:    %s%s%s\n' "$MAGENTA" "$(album_layout_label)" "$NC"
@@ -4552,7 +4697,12 @@ _download_job_body() {
 	if _run_engine_download "$url" "$dest" "$WORK_DIR/session.engine"; then
 		engine_used="true"
 		download_rc=0
-		# JOB_OK, JOB_ERRORS, JOB_SKIPPED ya establecidos por _run_engine_download
+		# JOB_OK/JOB_ERRORS/JOB_SKIPPED ya los fijó el motor.  Hay que
+		# copiarlos a download_* ANTES de que el cierre de la pasada los
+		# vuelva a escribir (si no, los errores del motor se borraban y
+		# el reintento nunca se disparaba).
+		download_errors="$JOB_ERRORS"
+		download_skipped="$JOB_SKIPPED"
 		all_sessions=("$WORK_DIR/session.engine")
 		error_logs=()
 	fi

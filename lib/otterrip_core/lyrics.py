@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -44,8 +45,8 @@ from otterrip_core.lyrics_bundle import (
     bundle_from_legacy,
 )
 from otterrip_core.models import LyricsResult
-from otterrip_core.musicbrainz import CanonicalMetadata, lookup_canonical
-from otterrip_core.query_clean import build_query_terms
+from otterrip_core.musicbrainz import CanonicalMetadata
+from otterrip_core.query_clean import build_query_terms, parse_filename_for_metadata
 
 try:
     from rapidfuzz import fuzz as _fuzz
@@ -487,6 +488,14 @@ async def _search_cascade(
                 best = current_best
             # Otherwise keep the existing best (synced beats plain, higher confidence wins)
 
+        # Early exit: once synced lyrics are in hand there is nothing to
+        # gain by querying every remaining provider for this track (that
+        # made the lyrics phase crawl on large playlists).  In plain mode
+        # the first accepted result is likewise final — later providers
+        # never replaced it.
+        if best is not None and (best.has_sync or not prefer_synced):
+            break
+
     if best is not None:
         # --- Cache store -------------------------------------------
         if cache is not None:
@@ -925,6 +934,61 @@ def _collect_files(target: str, fmt: str, session: str) -> list[Path]:
 
 # ─── Per-file processing ─────────────────────────────────────────
 
+# ── Barra de progreso de la fase de letras ───────────────────────
+# Una sola línea fija en stderr (stdout queda para los mensajes por
+# pista): se redibuja al terminar cada pista, sincronizada con los
+# resultados reales (found/notfound/already), nunca por estimación.
+
+
+class _LyricsProgress:
+    """Single-line progress bar for the lyrics phase (stderr)."""
+
+    def __init__(self, total: int, stream) -> None:
+        self.total = max(int(total), 0)
+        self.done = 0
+        self.found = 0
+        self._stream = stream
+
+    def _draw(self) -> None:
+        if self.total <= 0:
+            return
+        pct = min(100, self.done * 100 // self.total)
+        filled = pct * 24 // 100
+        bar = "█" * filled + "░" * (24 - filled)
+        self._stream.write(
+            f"\r\033[K  Letras [{bar}] {pct:3d}% ({self.done}/{self.total}) ✔{self.found}"
+        )
+        self._stream.flush()
+
+    def line(self, msg: str) -> None:
+        """Print a per-track message without corrupting the bar."""
+        self._stream.write("\r\033[K")
+        self._stream.flush()
+        print(msg)
+        self._draw()
+
+    def complete(self, result: str) -> None:
+        self.done += 1
+        if result == "found":
+            self.found += 1
+        self._draw()
+
+    def finish(self) -> None:
+        self._draw()
+        self._stream.write("\n")
+        self._stream.flush()
+
+
+_LYRICS_PROGRESS: Optional[_LyricsProgress] = None
+
+
+def _emit_line(msg: str = "") -> None:
+    if _LYRICS_PROGRESS is not None:
+        _LYRICS_PROGRESS.line(msg)
+    else:
+        print(msg)
+
+
 # Auto-corrección: cada nota distinta se imprime UNA vez por corrida y se
 # resume con conteos al final (evita 86 líneas idénticas en un álbum grande).
 _ALIGN_NOTE_SEEN: set[str] = set()
@@ -959,19 +1023,32 @@ async def _process_file(
 
     has_lyr = _has_lyrics(audio)
     if has_lyr and not overwrite and not upgrade_plain:
-        print(f"  ✔ {fpath.name} — ya tiene letras")
+        _emit_line(f"  ✔ {fpath.name} — ya tiene letras")
         return "already"
 
-    title = tags.get("title", fpath.stem)
+    title = tags.get("title", "")
     artist = tags.get("artist", "")
     album = tags.get("album", "")
     isrc = tags.get("isrc", "")
 
+    # Missing tags (common with YouTube downloads): the filename itself
+    # is "Artist - Title [id].ext", so recover both names from it instead
+    # of giving up.  A track with only a title is still searched
+    # title-only by the providers.
     if not title or not artist:
-        print(f"  ⚠ {fpath.name} — metadatos incompletos, saltando")
+        fn_title, fn_artist = parse_filename_for_metadata(fpath.name)
+        title = title or fn_title or fpath.stem
+        artist = artist or fn_artist
+
+    if not title:
+        _emit_line(f"  ⚠ {fpath.name} — metadatos incompletos, saltando")
         return "notfound"
 
     # --- Clean query terms (Phase 1: limpieza de consulta) ------------
+    # The providers are queried with ONLY the primary artist name and
+    # the cleaned song name (build_query_terms drops collaborators and
+    # YouTube noise).  No third-party metadata service rewrites the
+    # query: what the user downloaded is what gets searched.
     # Pass filename so that suspicious metadata (e.g. playlist names as
     # artist) can fall back to parsing the filename for real metadata.
     terms = build_query_terms(title, artist, album, filename=fpath.name)
@@ -979,24 +1056,7 @@ async def _process_file(
     clean_a = terms["artist"]
     clean_alb = terms["album"]
 
-    # --- Phase 1b: MusicBrainz canonical metadata lookup --------------
     canonical: Optional[CanonicalMetadata] = None
-    try:
-        canonical = await lookup_canonical(clean_t, clean_a, clean_alb, timeout=5.0)
-        if canonical:
-            # Use canonical metadata to refine the query
-            if canonical.title:
-                clean_t = canonical.title
-            if canonical.artist:
-                clean_a = canonical.artist
-            if canonical.album:
-                clean_alb = canonical.album
-            if canonical.duration and not duration:
-                duration = canonical.duration
-            if canonical.isrc and not isrc:
-                isrc = canonical.isrc
-    except Exception as exc:
-        logger.debug("MusicBrainz lookup failed: %s", exc)
 
     query = SongQuery(
         title=clean_t,
@@ -1020,12 +1080,12 @@ async def _process_file(
         canonical=canonical,
     )
     if best is None:
-        print(f"  ✘ {fpath.name} — no se encontraron letras")
+        _emit_line(f"  ✘ {fpath.name} — no se encontraron letras")
         return "notfound"
 
     # Confidence gate: skip if below threshold
     if min_confidence > 0 and best.confidence < min_confidence:
-        print(f"  ⚠ {fpath.name} — confianza {best.confidence:.2f} < {min_confidence:.2f}, omitida")
+        _emit_line(f"  ⚠ {fpath.name} — confianza {best.confidence:.2f} < {min_confidence:.2f}, omitida")
         best.warnings.append(f"confianza {best.confidence:.2f} < mínimo {min_confidence:.2f}")
         return "notfound"
 
@@ -1038,11 +1098,11 @@ async def _process_file(
         if align_note:
             if align_note not in _ALIGN_NOTE_SEEN:
                 _ALIGN_NOTE_SEEN.add(align_note)
-                print(f"    · {align_note}")
+                _emit_line(f"    · {align_note}")
             _ALIGN_NOTE_COUNTS[align_note] = _ALIGN_NOTE_COUNTS.get(align_note, 0) + 1
         if applied_ms:
             auto_align_applied = True
-            print(f"    · Alineación automática: {applied_ms:+d} ms (conf {align_conf:.2f})")
+            _emit_line(f"    · Alineación automática: {applied_ms:+d} ms (conf {align_conf:.2f})")
 
         # --- Global offset detection (fallback if cross-correlation
         #     didn't find a significant shift) -------------------------
@@ -1054,7 +1114,7 @@ async def _process_file(
             global_offset_ms, global_note = detect_and_apply_global_offset(best, str(fpath))
             if global_offset_ms:
                 auto_align_applied = True
-                print(f"    · Offset global detectado: {global_offset_ms:+d} ms")
+                _emit_line(f"    · Offset global detectado: {global_offset_ms:+d} ms")
                 best.warnings.append(f"offset global automático: {global_note}")
             elif global_note and global_note not in _ALIGN_NOTE_SEEN:
                 _ALIGN_NOTE_SEEN.add(global_note)
@@ -1067,12 +1127,12 @@ async def _process_file(
         align_report = forced_align_bundle(best, str(fpath), offset_ms=offset_ms)
         if align_report.note:
             if align_report.lines_moved > 0:
-                print(f"    · Alineación forzada: {align_report.note}")
+                _emit_line(f"    · Alineación forzada: {align_report.note}")
                 best.warnings.append(f"alineación forzada: {align_report.note}")
             else:
                 if align_report.note not in _ALIGN_NOTE_SEEN:
                     _ALIGN_NOTE_SEEN.add(align_report.note)
-                    print(f"    · {align_report.note}")
+                    _emit_line(f"    · {align_report.note}")
                 _ALIGN_NOTE_COUNTS[align_report.note] = _ALIGN_NOTE_COUNTS.get(align_report.note, 0) + 1
 
     # --- Word-level alignment (sync_level="word") -----------------------
@@ -1086,7 +1146,7 @@ async def _process_file(
         elrc = parse_enhanced_lrc(best.lrc)
         word_notes, word_report = align_words_in_place(elrc, str(fpath))
         for note in word_notes:
-            print(f"    · {note}")
+            _emit_line(f"    · {note}")
         if word_report and word_report.lines_done:
             best.lrc = serialize_enhanced_lrc(elrc)
             best.lines = [
@@ -1109,7 +1169,7 @@ async def _process_file(
                 from otterrip_core.lrc_validator import shift_lrc
 
                 best.lrc = shift_lrc(best.lrc, stored_offset)
-            print(f"    · Offset guardado aplicado: {stored_offset:+d} ms")
+            _emit_line(f"    · Offset guardado aplicado: {stored_offset:+d} ms")
     except Exception:
         pass  # Overrides are optional
 
@@ -1124,11 +1184,11 @@ async def _process_file(
 
             best.lrc = shift_lrc(best.lrc, offset_ms)
 
-    # Log decision.
-    print(f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})")
+    # Warnings only here: the success line is printed once, after the
+    # lyrics are actually embedded (below).
     if best.warnings:
         for w in best.warnings:
-            print(f"    ⚠ {w}")
+            _emit_line(f"    ⚠ {w}")
 
     # Convert to legacy LyricsResult for Part 2 embedding/writing.
     legacy = best.to_legacy_result(provider=best.source.split(" | ")[0] if best.source else "unknown")
@@ -1181,20 +1241,20 @@ async def _process_file(
                         elrc_path = fpath.with_suffix(".elrc")
                         if best.lrc:
                             elrc_path.write_text(best.lrc, encoding="utf-8")
-                    print(f"  ✔ {fpath.name} — letra {best.kind} + {lrc_path.name}")
+                    _emit_line(f"  ✔ {fpath.name} — letra {best.kind} + {lrc_path.name} (conf={best.confidence:.2f}, origen={best.source})")
                 except Exception:
-                    print(f"  ✔ {fpath.name} — letra {best.kind}")
+                    _emit_line(f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})")
             else:
-                print(f"  ✔ {fpath.name} — letra {best.kind}")
+                _emit_line(f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})")
         else:
-            print(f"  ⚠ {fpath.name} — error al incrustar")
+            _emit_line(f"  ⚠ {fpath.name} — error al incrustar")
             return "notfound"
     else:
         out = _write_lrc_file(fpath, result)
         if out:
-            print(f"  ✔ {fpath.name} — {out.name}")
+            _emit_line(f"  ✔ {fpath.name} — {out.name}")
         else:
-            print(f"  ⚠ {fpath.name} — error al escribir archivo")
+            _emit_line(f"  ⚠ {fpath.name} — error al escribir archivo")
             return "notfound"
 
     return "found"
@@ -1281,34 +1341,44 @@ def run_lyrics(args) -> int:
     _ALIGN_NOTE_SEEN.clear()
     _ALIGN_NOTE_COUNTS.clear()
 
-    results = asyncio.run(
-        _process_files_concurrently(
-            files,
-            process_file,
-            jobs=getattr(args, "jobs", 3),
-        )
+    global _LYRICS_PROGRESS
+    _LYRICS_PROGRESS = (
+        _LyricsProgress(len(files), sys.stderr) if getattr(args, "progress", False) else None
     )
+    try:
+        results = asyncio.run(
+            _process_files_concurrently(
+                files,
+                process_file,
+                jobs=getattr(args, "jobs", 3),
+                on_done=_LYRICS_PROGRESS.complete if _LYRICS_PROGRESS is not None else None,
+            )
+        )
+    finally:
+        if _LYRICS_PROGRESS is not None:
+            _LYRICS_PROGRESS.finish()
+            _LYRICS_PROGRESS = None
     found = results.count("found")
     already = results.count("already")
     notfound = len(results) - found - already
 
     print()
     print("  ── Letras procesadas ──")
-    print(f"  Encontradas:     {found}")
-    print(f"  No encontradas:  {notfound}")
-    print(f"  Ya existentes:   {already}")
+    _emit_line(f"  Encontradas:     {found}")
+    _emit_line(f"  No encontradas:  {notfound}")
+    _emit_line(f"  Ya existentes:   {already}")
 
     if stats:
         print()
         print("  Fuentes consultadas:")
         for pname, s in stats.items():
-            print(f"    {pname}: {s['queries']} consultas, {s['found']} encontradas")
+            _emit_line(f"    {pname}: {s['queries']} consultas, {s['found']} encontradas")
 
     if _ALIGN_NOTE_COUNTS:
         print()
         print("  Auto-corrección de letras (resumen):")
         for note, n in sorted(_ALIGN_NOTE_COUNTS.items(), key=lambda kv: (-kv[1], kv[0])):
-            print(f"    {note}: {n} pista(s)")
+            _emit_line(f"    {note}: {n} pista(s)")
 
     print()
 
@@ -1325,6 +1395,7 @@ async def _process_files_concurrently(
     files: list[Path],
     processor: Callable[[Path], Awaitable[str]],
     jobs: int,
+    on_done: Callable[[str], None] | None = None,
 ) -> list[str]:
     semaphore = asyncio.Semaphore(max(1, jobs))
 
@@ -1332,4 +1403,18 @@ async def _process_files_concurrently(
         async with semaphore:
             return await processor(path)
 
-    return await asyncio.gather(*(process_one(path) for path in files))
+    if on_done is None:
+        return await asyncio.gather(*(process_one(path) for path in files))
+
+    # Report each result as its track finishes (completion order), so the
+    # progress bar always reflects tracks actually processed.
+    tasks = {asyncio.create_task(process_one(p)) for p in files}
+    results: list[str] = []
+    pending = set(tasks)
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            result = task.result()
+            results.append(result)
+            on_done(result)
+    return results

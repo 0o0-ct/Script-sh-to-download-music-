@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -68,7 +69,9 @@ def _read_session(session_path: str) -> list[str]:
                 continue
             try:
                 info = json.loads(line)
-                files.append(info.get("file", ""))
+                # El manifiesto del motor Python usa "filepath"; el de yt-dlp,
+                # "file". Ambos deben ser aceptados.
+                files.append(info.get("file", "") or info.get("filepath", ""))
             except json.JSONDecodeError:
                 files.append(line)
     except OSError:
@@ -86,13 +89,21 @@ def _set_tags(audio, title: str, artist: str, album: str, track: str, year: str,
             ext = "mp3"
             if audio.tags is None:
                 audio.add_tags()
-            audio.tags["TIT2"] = title
-            audio.tags["TPE1"] = artist
-            audio.tags["TALB"] = album
-            audio.tags["TDRC"] = year
-            audio.tags["TRCK"] = track
+            # Los frames vacíos (TDRC="", TRCK="") hacen que mutagen lance
+            # TypeError y el try/except descartaba TODOS los cambios.
+            # mutagen moderno exige instancias de Frame (no cadenas).
+            if title:
+                audio.tags["TIT2"] = TIT2(encoding=3, text=[title])
+            if artist:
+                audio.tags["TPE1"] = TPE1(encoding=3, text=[artist])
+            if album:
+                audio.tags["TALB"] = TALB(encoding=3, text=[album])
+            if year:
+                audio.tags["TDRC"] = TDRC(encoding=3, text=[str(year)])
+            if track:
+                audio.tags["TRCK"] = TRCK(encoding=3, text=[str(track)])
             if genre:
-                audio.tags["TCON"] = genre
+                audio.tags["TCON"] = TCON(encoding=3, text=[genre])
         elif isinstance(audio, FLAC):
             ext = "flac"
             if title:
@@ -186,10 +197,23 @@ def run_fix_metadata(args) -> int:
         print("  mutagen no disponible. Saltando reparación de metadatos.")
         return 0
 
-    # Collect files
+    # Collect files + metadatos del manifiesto (el motor Python emite JSON
+    # con title/artist/album; sin esto las pistas quedaban sin etiquetas y
+    # el buscador de letras las descartaba por "metadatos incompletos").
     files: list[str] = []
+    session_info: dict[str, dict] = {}
     if session:
         files = _read_session(session)
+        try:
+            for raw in Path(session).read_text(encoding="utf-8", errors="replace").splitlines():
+                if not raw.strip().startswith("{"):
+                    continue
+                info = json.loads(raw)
+                filepath = info.get("filepath") or info.get("file", "")
+                if filepath:
+                    session_info[str(filepath)] = info
+        except (OSError, ValueError):
+            pass
     elif Path(target).is_dir():
         for ext in [".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"]:
             files.extend(str(f) for f in Path(target).rglob(f"*{ext}"))
@@ -208,24 +232,41 @@ def run_fix_metadata(args) -> int:
         if audio is None:
             continue
 
-        # Fix title noise
+        # Completar etiquetas desde el manifiesto y limpiar ruido del título.
         tags = _get_tags(audio)
-        title = tags.get("title", "")
-        if title:
-            cleaned = _clean_title(title)
-            if cleaned != title:
-                _set_tags(
-                    audio,
-                    cleaned,
-                    tags.get("artist", ""),
-                    tags.get("album", ""),
-                    tags.get("track", ""),
-                    tags.get("date", ""),
-                    tags.get("genre", ""),
-                )
-                audio.save()
-                fixed += 1
-                print(f"  Título limpiado: {fpath}")
+        info: dict = session_info.get(str(fpath), {})
+        if not info:
+            for key, value in session_info.items():
+                if Path(key).name == Path(fpath).name:
+                    info = value
+                    break
+
+        title = tags.get("title", "") or str(info.get("title", "") or "")
+        artist = tags.get("artist", "") or str(
+            info.get("artist") or info.get("uploader") or info.get("creator") or ""
+        )
+        album = tags.get("album", "") or str(info.get("album", "") or "")
+        cleaned = _clean_title(title) if title else ""
+
+        if (
+            cleaned or artist or album
+        ) and (
+            cleaned != tags.get("title", "")
+            or artist != tags.get("artist", "")
+            or album != tags.get("album", "")
+        ):
+            _set_tags(
+                audio,
+                cleaned,
+                artist,
+                album,
+                tags.get("track", ""),
+                tags.get("date", ""),
+                tags.get("genre", ""),
+            )
+            audio.save()
+            fixed += 1
+            print(f"  Etiquetas completadas: {Path(fpath).name}")
 
         # Set cover
         if cover:

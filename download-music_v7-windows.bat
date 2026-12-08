@@ -1,8 +1,9 @@
 @echo off
 setlocal
-title OtterRip v7.9.0
+title OtterRip Windows - lanzador independiente alternativo
 REM ==============================================================
-REM  OtterRip v7.9.0 - archivo .bat de un solo fichero
+REM  Lanzador independiente alternativo de OtterRip para Windows
+REM  Para la version actual, ejecuta OtterSplash.bat
 REM  Este .bat contiene el programa (PowerShell) incrustado debajo
 REM  de la linea marcadora. Al ejecutarlo se extrae a un .ps1
 REM  temporal y se lanza con -STA (necesario para el selector de
@@ -16,11 +17,17 @@ set "OTTERRIP_PS1=%TEMP%\otterrip_%RANDOM%%RANDOM%.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -STA -Command "$l=[IO.File]::ReadAllLines($env:OTTERRIP_SELF,[Text.Encoding]::UTF8); $n=[Array]::IndexOf($l,'#__OTTERRIP_PS1__'); if($n -lt 0){Write-Host 'No se encontro el bloque PowerShell.'; exit 9}; [IO.File]::WriteAllLines($env:OTTERRIP_PS1,$l[($n+1)..($l.Length-1)],(New-Object Text.UTF8Encoding($true))); & $env:OTTERRIP_PS1; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 del "%OTTERRIP_PS1%" >nul 2>&1
-if not "%RC%"=="0" pause
+if not "%RC%"=="0" (
+    echo.
+    echo PowerShell termino con codigo de salida %RC%.
+)
+echo.
+echo Presiona una tecla para cerrar esta ventana...
+pause >nul
 exit /b %RC%
 #__OTTERRIP_PS1__
 # ═══════════════════════════════════════════════════════════════
-#  OtterRip v7.9.0 — Descargador de audio + Letras (LRCLib API) · Windows
+#  OtterRip v8.0.0 — Descargador de audio + Letras (LRCLib API) · Windows
 #  + Descargas paralelas (job pool)
 #  + Selector de carpeta de destino (ventana de Windows)
 #  + Búsqueda e incrustación de letras vía lrclib.net (+ metabuscador)
@@ -73,6 +80,10 @@ $HAS_SYNCED    = $false     # syncedlyrics (metabuscador multired) disponible
 $DET_TYPE      = 'song'
 $DET_TITLE     = ''
 $DET_COUNT     = ''
+$COOKIES_BROWSER = ''       # Navegador para --cookies-from-browser
+$COOKIES_FILE    = ''       # Archivo cookies.txt para --cookies
+$OTTERRIP_PROXY  = ''       # Proxy para yt-dlp
+$OTTERRIP_DOWNLOADS = ''    # Carpeta base opcional para backend/cola
 
 # ═══════════════════════════════════════════════════════════════
 #  HELPERS
@@ -428,9 +439,9 @@ function Repair-Metadata {
 
     # Delegar a py_core fix-metadata cuando esté disponible
     try {
-        $result = & $PY_EXE -m otterrip_core fix-metadata "$Dir" $Fmt 2>&1
-        Write-Host $result
-        return
+        $rc = Invoke-OtterRipCore @('fix-metadata', $Dir, $Fmt)
+        if ($rc -eq 0) { return }
+        Write-Host "  Warning: py_core fix-metadata devolvió código $rc, usando método local"
     } catch {
         Write-Host "  Warning: py_core fix-metadata no disponible, usando método local"
     }
@@ -877,7 +888,7 @@ function Show-MainMenu {
     while ($true) {
         Clear-Host
         Say "{c}  ╔══════════════════════════════════════════════════╗{/}"
-        Say "{c}  ║              🦦 OTTER RIP v7.9.0               ║{/}"
+        Say "{c}  ║              🦦 OTTER RIP v8.0.0               ║{/}"
         Say "{c}  ╚══════════════════════════════════════════════════╝{/}"
         $durTxt = ">$($DUR_MIN)s y ≤ $([math]::Floor($DUR_MAX / 60))m $($DUR_MAX % 60)s"
         $parTxt = if ($PARALLEL_JOBS -gt 1) { '(activo)' } else { '(secuencial)' }
@@ -902,6 +913,18 @@ function Show-MainMenu {
         Say "  {c}7){/} Configurar LETRAS (LRCLib & Multi-Web)"
         Say "  {c}8){/} Guía de calidad"
         Say "  {c}9){/} Abrir última carpeta de destino"
+        Say "  {c}10){/} Cola de descargas"
+        Say "  {c}11){/} Biblioteca musical (informe, duplicados)"
+        Say "  {c}12){/} Diagnóstico y mantenimiento"
+        Say "  {c}13){/} Gestor avanzado de letras"
+        Say "  {c}14){/} Conversor de audio (archivos locales)"
+        Say "  {c}15){/} Configurar cookies (YouTube / anti-bot)"
+        Say "  {c}16){/} Ver historial de descargas"
+        Say "  {c}17){/} Configurar proxy de red"
+        Say "  {c}18){/} Gestor de playlists (M3U, sync)"
+        Say "  {c}19){/} Organizar biblioteca (plantillas)"
+        Say "  {c}20){/} Suscripciones a playlists"
+        Say "  {c}21){/} Restablecer valores predeterminados"
         Say "  {c}0){/} Salir"
         Say ""
         $op = Ask "  Opción"
@@ -918,6 +941,18 @@ function Show-MainMenu {
                 $p = if ($LAST_DIR -and (Test-Path -LiteralPath $LAST_DIR)) { $LAST_DIR } else { [Environment]::GetFolderPath('MyMusic') }
                 Invoke-Item -LiteralPath $p
             }
+            '10' { Show-QueueMenu }
+            '11' { Show-LibraryMenu }
+            '12' { Show-DoctorMenu }
+            '13' { Show-LyricsManagerMenu }
+            '14' { Show-ConvertMenu }
+            '15' { Show-CookiesMenu }
+            '16' { Show-HistoryMenu }
+            '17' { Show-ProxyMenu }
+            '18' { Show-PlaylistMenu }
+            '19' { Show-OrganizeMenu }
+            '20' { Show-SubscriptionsMenu }
+            '21' { Show-ResetDefaultsMenu }
             '0' { Say "`n  {g}¡Hasta luego!{/}`n"; exit 0 }
             default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
         }
@@ -1113,6 +1148,463 @@ function Show-LyricsMenu {
 }
 
 # ═══════════════════════════════════════════════════════════════
+#  HELPERS BACKEND (Python otterrip_core)
+# ═══════════════════════════════════════════════════════════════
+function Invoke-OtterRipCore {
+    param(
+        [Parameter(Mandatory=$true)][string[]]$CoreArgs
+    )
+    if (-not $PY_EXE) {
+        Say "  {r}Python no disponible. Instala Python para usar esta función.{/}"
+        return 1
+    }
+    $libDir = Join-Path $BASE_DIR 'lib'
+    $oldPP = $env:PYTHONPATH
+    try {
+        if (Test-Path -LiteralPath $libDir) {
+            if ($oldPP) { $env:PYTHONPATH = "$libDir;$oldPP" } else { $env:PYTHONPATH = $libDir }
+        }
+        & $PY_EXE @PY_ARGS -m otterrip_core @CoreArgs
+        return $LASTEXITCODE
+    } finally {
+        $env:PYTHONPATH = $oldPP
+    }
+}
+
+function Pause-Menu {
+    Say ""
+    Read-Host "  Enter para volver..." | Out-Null
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  COLA DE DESCARGAS
+# ═══════════════════════════════════════════════════════════════
+function Show-QueueMenu {
+    while ($true) {
+        Clear-Host
+        Say "{c}══ Cola de descargas ══{/}`n"
+        Say "  {c}1){/} Ver cola"
+        Say "  {c}2){/} Añadir URL(s) a la cola"
+        Say "  {c}3){/} Procesar cola (información)"
+        Say "  {c}4){/} Cancelar tarea(s)"
+        Say "  {c}5){/} Limpiar cola completada/fallida"
+        Say "  {c}0){/} Volver"
+        Say ""
+        $qop = Ask "  Opción"
+        switch ($qop) {
+            '1' {
+                [void](Invoke-OtterRipCore @('queue','list'))
+                Pause-Menu
+            }
+            '2' {
+                $urls = Ask "  URL(s) a añadir (separadas por espacio)"
+                if ($urls) {
+                    $parts = @($urls -split '\s+' | Where-Object { $_.Trim() })
+                    if ($parts.Count -gt 0) {
+                        $coreArgs = @('queue','add') + $parts
+                        $destQ = if ($LAST_DIR) { $LAST_DIR } elseif ($OTTERRIP_DOWNLOADS) { $OTTERRIP_DOWNLOADS } else { '' }
+                        if ($destQ) { $coreArgs += @('--dest', $destQ) }
+                        [void](Invoke-OtterRipCore $coreArgs)
+                    }
+                }
+                Pause-Menu
+            }
+            '3' {
+                [void](Invoke-OtterRipCore @('queue','stats'))
+                Say "`n  {y}Nota:{/} El procesamiento automático de cola se ejecuta desde el flujo de descarga."
+                Pause-Menu
+            }
+            '4' {
+                $ids = Ask "  ID(s) a cancelar (separados por espacio)"
+                if ($ids) {
+                    $parts = @($ids -split '\s+' | Where-Object { $_.Trim() })
+                    if ($parts.Count -gt 0) {
+                        [void](Invoke-OtterRipCore (@('queue','cancel') + $parts))
+                    }
+                }
+                Pause-Menu
+            }
+            '5' {
+                [void](Invoke-OtterRipCore @('queue','clear'))
+                Pause-Menu
+            }
+            '0' { return }
+            default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  BIBLIOTECA MUSICAL
+# ═══════════════════════════════════════════════════════════════
+function Show-LibraryMenu {
+    Clear-Host
+    Say "{c}══ Biblioteca musical ══{/}`n"
+    $libDir = if ($LAST_DIR -and (Test-Path -LiteralPath $LAST_DIR)) { $LAST_DIR } else { [Environment]::GetFolderPath('MyMusic') }
+    $inputDir = Ask "  Carpeta a analizar (Enter=$libDir)"
+    if ($inputDir) { $libDir = $inputDir }
+    if (-not (Test-Path -LiteralPath $libDir)) {
+        Say "  {r}Carpeta no encontrada: $libDir{/}"
+        Pause-Menu
+        return
+    }
+    [void](Invoke-OtterRipCore @('library','report', $libDir))
+    Pause-Menu
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  DIAGNÓSTICO Y MANTENIMIENTO
+# ═══════════════════════════════════════════════════════════════
+function Show-DoctorMenu {
+    Clear-Host
+    Say "{c}══ Diagnóstico y mantenimiento ══{/}`n"
+    [void](Invoke-OtterRipCore @('doctor'))
+    Pause-Menu
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  GESTOR AVANZADO DE LETRAS
+# ═══════════════════════════════════════════════════════════════
+function Show-LyricsManagerMenu {
+    while ($true) {
+        Clear-Host
+        Say "{c}══ Gestor avanzado de letras ══{/}`n"
+        Say "  {c}1){/} Verificar letras en carpeta"
+        Say "  {c}2){/} Reparar/ajustar letras en carpeta"
+        Say "  {c}3){/} Tool de letras (compare/show/shift/set)"
+        Say "  {c}4){/} Ver overrides de offset"
+        Say "  {c}5){/} Establecer offset para archivo"
+        Say "  {c}0){/} Volver"
+        Say ""
+        $lop = Ask "  Opción"
+        switch ($lop) {
+            '1' {
+                $p = Ask "  Carpeta a verificar (Enter=última carpeta)"
+                if (-not $p) { $p = $LAST_DIR }
+                if ($p) { [void](Invoke-OtterRipCore @('lyrics-manage','verify', $p)) } else { Say "  {r}Ruta vacía.{/}" }
+                Pause-Menu
+            }
+            '2' {
+                $p = Ask "  Carpeta a reparar (Enter=última carpeta)"
+                if (-not $p) { $p = $LAST_DIR }
+                if ($p) { [void](Invoke-OtterRipCore @('lyrics-manage','repair', $p)) } else { Say "  {r}Ruta vacía.{/}" }
+                Pause-Menu
+            }
+            '3' {
+                $cmd = Ask "  Subcomando lyrics-tool (compare/show/shift/set)"
+                if ($cmd -in @('compare','show','shift','set')) {
+                    $target = Ask "  Ruta objetivo (carpeta o archivo)"
+                    $extra = @()
+                    if ($cmd -eq 'shift') {
+                        $ms = Ask "  Offset ms (ej. 500 o -500)"
+                        if ($ms) { $extra += $ms }
+                    } elseif ($cmd -eq 'set') {
+                        $src = Ask "  Fuente (embedded/sidecar/provider/nombre)"
+                        if ($src) { $extra += $src }
+                    }
+                    $argsList = @('lyrics-tool', $cmd)
+                    if ($target) { $argsList += $target }
+                    $argsList += $extra
+                    [void](Invoke-OtterRipCore $argsList)
+                } else {
+                    Say "  {r}Subcomando no válido.{/}"
+                }
+                Pause-Menu
+            }
+            '4' {
+                [void](Invoke-OtterRipCore @('lyrics-overrides','list'))
+                Pause-Menu
+            }
+            '5' {
+                $f = Ask "  Archivo de audio"
+                $ms = Ask "  Offset ms (+retrasa / -adelanta)"
+                if ($f -and $ms) { [void](Invoke-OtterRipCore @('lyrics-overrides','set', $f, '--offset', $ms)) }
+                else { Say "  {r}Archivo y offset requeridos.{/}" }
+                Pause-Menu
+            }
+            '0' { return }
+            default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+        }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  CONVERSOR DE AUDIO
+# ═══════════════════════════════════════════════════════════════
+function Show-ConvertMenu {
+    Clear-Host
+    Say "{c}══ Conversor de audio ══{/}`n"
+    Say "  {c}1){/} Convertir un archivo"
+    Say "  {c}2){/} Convertir carpeta"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $cop = Ask "  Opción"
+    switch ($cop) {
+        '1' {
+            $src = Ask "  Archivo origen"
+            $dst = Ask "  Carpeta destino (Enter=misma carpeta)"
+            $to  = Ask "  Formato destino (mp3/m4a/flac/opus/wav) [mp3]"
+            if (-not $to) { $to = 'mp3' }
+            if ($src) {
+                if (-not $dst) { $dst = Split-Path -Parent $src }
+                $argsList = @('convert', $src, '--to', $to, '--dest', $dst)
+                [void](Invoke-OtterRipCore $argsList)
+            }
+            Pause-Menu
+        }
+        '2' {
+            $src = Ask "  Carpeta origen"
+            $dst = Ask "  Carpeta destino (Enter=misma carpeta)"
+            $to  = Ask "  Formato destino (mp3/m4a/flac/opus/wav) [mp3]"
+            if (-not $to) { $to = 'mp3' }
+            if ($src) {
+                if (-not $dst) { $dst = $src }
+                $argsList = @('convert', $src, '--to', $to, '--dest', $dst)
+                [void](Invoke-OtterRipCore $argsList)
+            }
+            Pause-Menu
+        }
+        '0' { return }
+        default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  COOKIES
+# ═══════════════════════════════════════════════════════════════
+function Show-CookiesMenu {
+    Clear-Host
+    Say "{c}══ Configurar Cookies (YouTube / Anti-Bot) ══{/}`n"
+    Say "  Actual navegador: $COOKIES_BROWSER"
+    Say "  Actual archivo:   $COOKIES_FILE"
+    Say ""
+    Say "  {c}1){/} Usar cookies desde navegador"
+    Say "  {c}2){/} Usar archivo cookies.txt"
+    Say "  {c}3){/} Desactivar cookies"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $cop = Ask "  Opción"
+    switch ($cop) {
+        '1' {
+            $nav = Ask "  Navegador (firefox, chrome, chromium, brave, edge, opera, vivaldi)"
+            if ($nav -match '^[a-zA-Z0-9_.:+-]+$') {
+                $script:COOKIES_BROWSER = $nav
+                $script:COOKIES_FILE = ''
+                Say "  {g}✔ Cookies desde navegador: $COOKIES_BROWSER{/}"
+            } else { Say "  {r}Nombre de navegador inválido.{/}" }
+            Pause-Menu
+        }
+        '2' {
+            $raw = Ask "  Ruta al archivo cookies.txt"
+            $raw = $raw.Trim('"')
+            if ($raw -and (Test-Path -LiteralPath $raw -PathType Leaf)) {
+                $script:COOKIES_FILE = $raw
+                $script:COOKIES_BROWSER = ''
+                Say "  {g}✔ Archivo de cookies: $COOKIES_FILE{/}"
+            } else { Say "  {r}Archivo no encontrado.{/}" }
+            Pause-Menu
+        }
+        '3' {
+            $script:COOKIES_BROWSER = ''
+            $script:COOKIES_FILE = ''
+            Say "  {g}✔ Cookies desactivadas.{/}"
+            Pause-Menu
+        }
+        '0' { return }
+        default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  HISTORIAL
+# ═══════════════════════════════════════════════════════════════
+function Show-HistoryMenu {
+    Clear-Host
+    Say "{c}══ Historial de descargas ══{/}`n"
+    Say "  {c}1){/} Ver historial (50)"
+    Say "  {c}2){/} Ver historial (todo)"
+    Say "  {c}3){/} Limpiar historial"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $hop = Ask "  Opción"
+    switch ($hop) {
+        '1' { [void](Invoke-OtterRipCore @('state-db','history','list','--max','50')); Pause-Menu }
+        '2' { [void](Invoke-OtterRipCore @('state-db','history','list','--max','99999')); Pause-Menu }
+        '3' { [void](Invoke-OtterRipCore @('state-db','history','clear','--mode','all')); Pause-Menu }
+        '0' { return }
+        default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  PROXY
+# ═══════════════════════════════════════════════════════════════
+function Show-ProxyMenu {
+    Clear-Host
+    Say "{c}══ Proxy de red ══{/}`n"
+    Say "  Proxy usado por yt-dlp para todas las peticiones."
+    Say "  Formatos: http:// · https:// · socks4:// · socks5://"
+    Say ""
+    Say "  Actual: {b}$OTTERRIP_PROXY{/}"
+    $proxyInput = Ask "  URL del proxy (Enter=desactivar)"
+    if (-not $proxyInput) {
+        $script:OTTERRIP_PROXY = ''
+        Say "  {g}✔ Proxy desactivado.{/}"
+    } elseif ($proxyInput -match '^[a-zA-Z][a-zA-Z0-9+.-]*://[^ ]+$') {
+        $script:OTTERRIP_PROXY = $proxyInput
+        Say "  {g}✔ Proxy: $OTTERRIP_PROXY{/}"
+    } else {
+        Say "  {r}Proxy no válido.{/}"
+    }
+    Pause-Menu
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  PLAYLISTS (M3U/SYNC)
+# ═══════════════════════════════════════════════════════════════
+function Show-PlaylistMenu {
+    Clear-Host
+    Say "{c}══ Gestor de playlists ══{/}`n"
+    Say "  {c}1){/} Exportar playlist a M3U"
+    Say "  {c}2){/} Sincronizar playlist con carpeta"
+    Say "  {c}3){/} Listar archivos de audio en carpeta"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $pop = Ask "  Opción"
+    switch ($pop) {
+        '1' {
+            $plUrl = Ask "  URL de la playlist"
+            $plDest = Ask "  Carpeta destino (Enter=última carpeta)"
+            if (-not $plDest) { $plDest = $LAST_DIR }
+            if ($plUrl -and $plDest) { [void](Invoke-OtterRipCore @('playlist','export', $plUrl, '--dest', $plDest)) }
+            Pause-Menu
+        }
+        '2' {
+            $plUrl = Ask "  URL de la playlist"
+            $plDest = Ask "  Carpeta local (Enter=última carpeta)"
+            if (-not $plDest) { $plDest = $LAST_DIR }
+            if ($plUrl -and $plDest) { [void](Invoke-OtterRipCore @('playlist','sync', $plUrl, '--dest', $plDest)) }
+            Pause-Menu
+        }
+        '3' {
+            $plDest = Ask "  Carpeta (Enter=última carpeta)"
+            if (-not $plDest) { $plDest = $LAST_DIR }
+            if ($plDest) { [void](Invoke-OtterRipCore @('playlist','list', '--dest', $plDest)) }
+            Pause-Menu
+        }
+        '0' { return }
+        default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  ORGANIZAR BIBLIOTECA
+# ═══════════════════════════════════════════════════════════════
+function Show-OrganizeMenu {
+    Clear-Host
+    Say "{c}══ Organizar biblioteca ══{/}`n"
+    Say "  {c}1){/} Organizar con plantilla (aplicar)"
+    Say "  {c}2){/} Simular organización (dry-run)"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $oop = Ask "  Opción"
+    if ($oop -notin @('1','2')) { return }
+    $orgPath = Ask "  Carpeta a organizar (Enter=última carpeta)"
+    if (-not $orgPath) { $orgPath = $LAST_DIR }
+    if (-not $orgPath) { Say "  {r}Ruta vacía.{/}"; Pause-Menu; return }
+    Say "  Plantillas: 1) {artist}/{album}/{track} - {title}  2) {artist}/{title}"
+    Say "             3) {album}/{track} - {title}  4) {year}/{artist}/{album}/{track} - {title}  5) personalizada"
+    $tplOp = Ask "  Plantilla [1]"
+    if (-not $tplOp) { $tplOp = '1' }
+    $tpl = '{artist}/{album}/{track} - {title}'
+    switch ($tplOp) {
+        '1' { $tpl = '{artist}/{album}/{track} - {title}' }
+        '2' { $tpl = '{artist}/{title}' }
+        '3' { $tpl = '{album}/{track} - {title}' }
+        '4' { $tpl = '{year}/{artist}/{album}/{track} - {title}' }
+        '5' { $tpl = Ask "  Plantilla personalizada" }
+        default { $tpl = '{artist}/{album}/{track} - {title}' }
+    }
+    $argsList = @('organize', $orgPath, '--template', $tpl)
+    if ($oop -eq '1') { $argsList += '--apply' } else { $argsList += '--dry-run' }
+    [void](Invoke-OtterRipCore $argsList)
+    Pause-Menu
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  SUSCRIPCIONES
+# ═══════════════════════════════════════════════════════════════
+function Show-SubscriptionsMenu {
+    Clear-Host
+    Say "{c}══ Suscripciones a playlists ══{/}`n"
+    Say "  {c}1){/} Añadir suscripción"
+    Say "  {c}2){/} Ver suscripciones"
+    Say "  {c}3){/} Eliminar suscripción"
+    Say "  {c}4){/} Verificar suscripciones (check --download)"
+    Say "  {c}5){/} Configurar timer automático"
+    Say "  {c}0){/} Volver"
+    Say ""
+    $sop = Ask "  Opción"
+    switch ($sop) {
+        '1' {
+            $subUrl = Ask "  URL de la playlist"
+            $subInterval = Ask "  Intervalo en segundos [86400]"
+            if (-not $subInterval) { $subInterval = '86400' }
+            if ($subUrl) { [void](Invoke-OtterRipCore @('subscriptions','add', $subUrl, '--interval', $subInterval)) }
+            Pause-Menu
+        }
+        '2' { [void](Invoke-OtterRipCore @('subscriptions','list')); Pause-Menu }
+        '3' {
+            $subId = Ask "  URL o ID de suscripción a eliminar"
+            if ($subId) { [void](Invoke-OtterRipCore @('subscriptions','remove', $subId)) }
+            Pause-Menu
+        }
+        '4' { [void](Invoke-OtterRipCore @('subscriptions','check','--download')); Pause-Menu }
+        '5' {
+            $tEnable = Ask "  ¿Habilitar timer? (s/N)"
+            if ($tEnable -match '^[sS]') { [void](Invoke-OtterRipCore @('subscriptions','timer','--enable')) }
+            else { [void](Invoke-OtterRipCore @('subscriptions','timer','--disable')) }
+            Pause-Menu
+        }
+        '0' { return }
+        default { Say "  {r}Opción inválida.{/}"; Start-Sleep -Seconds 1 }
+    }
+}
+
+# ═══════════════════════════════════════════════════════════════
+#  RESTABLECER VALORES
+# ═══════════════════════════════════════════════════════════════
+function Show-ResetDefaultsMenu {
+    Clear-Host
+    Say "{c}══ Restablecer valores predeterminados ══{/}`n"
+    Say "  Esto restaurará valores de la sesión actual (no borra historial ni archivos)."
+    Say ""
+    $r = Ask "  ¿Restablecer? [s/N]"
+    if ($r -match '^[sS]') {
+        $script:AFMT          = 'mp3'
+        $script:AQ            = '0'
+        $script:PP_VALUE      = ''
+        $script:PROFILE_NAME  = 'MP3 320 kbps'
+        $script:COVER_LOCAL   = ''
+        $script:DUR_MIN       = 60
+        $script:DUR_MAX       = 480
+        $script:ALBUM_LAYOUT  = 'single'
+        $script:PARALLEL_JOBS = 3
+        $script:FETCH_LYRICS  = $true
+        $script:LYRICS_MODE   = 'embed'
+        $script:LRCLIB_HOST   = 'https://lrclib.net'
+        $script:COOKIES_BROWSER = ''
+        $script:COOKIES_FILE  = ''
+        $script:OTTERRIP_PROXY = ''
+        $script:OTTERRIP_DOWNLOADS = ''
+        Say "  {g}✔ Valores restablecidos.{/}"
+    } else {
+        Say "  {y}Sin cambios.{/}"
+    }
+    Pause-Menu
+}
+
+# ═══════════════════════════════════════════════════════════════
 #  GUÍA
 # ═══════════════════════════════════════════════════════════════
 function Show-GuideMenu {
@@ -1252,6 +1744,7 @@ function Invoke-DownloadMenu {
             Start-Sleep -Seconds 2; continue
         }
         $script:LAST_DIR = $dest
+        $script:OTTERRIP_DOWNLOADS = $dest
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
         # Ruta lista para usar dentro de plantillas de yt-dlp (barra final, % escapado)
@@ -1303,6 +1796,9 @@ function Invoke-DownloadMenu {
 
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }
         if ($AFMT -eq 'mp3') { $flags += @('--postprocessor-args', 'ffmpeg:-id3v2_version 3 -write_id3v1 1') }
+        if ($COOKIES_BROWSER) { $flags += @('--cookies-from-browser', $COOKIES_BROWSER) }
+        elseif ($COOKIES_FILE) { $flags += @('--cookies', $COOKIES_FILE) }
+        if ($OTTERRIP_PROXY) { $flags += @('--proxy', $OTTERRIP_PROXY) }
 
         Say ""
         Say "{g}  ══ Descargando ══{/}"
@@ -1424,8 +1920,8 @@ function Invoke-DownloadMenu {
                 Say "  {y}⚙{/}  Buscando e incrustando letras ($newCount pista(s) nueva(s))..."
                 # Delegar a py_core lyrics cuando esté disponible
                 if ($PY_EXE) {
-                    try { & $PY_EXE -m otterrip_core lyrics "$dest" $AFMT 2>&1 | ForEach-Object { Write-Host $_ } }
-                    catch { Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session }
+                    $rc = Invoke-OtterRipCore @('lyrics', $dest, $AFMT, '--host', $LRCLIB_HOST, '--mode', $LYRICS_MODE, '--providers', 'lrclib,multiweb', '--jobs', "$PARALLEL_JOBS", '--session', $session)
+                    if ($rc -ne 0) { Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session }
                 } else {
                     Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session
                 }

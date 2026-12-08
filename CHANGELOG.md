@@ -15,7 +15,8 @@
     se instalan las dependencias con `--user` en el Python del sistema.
   - pip: se actualiza pip/setuptools/wheel y se reintenta sin caché si falla.
   - `requirements.txt` ausente: se usa una lista interna equivalente.
-  - librosa (opcional): se intenta instalar sola para la auto-alineación.
+  - librosa (opcional): se intenta instalar sola (solo `librosa`, nunca
+    `stable-ts`/PyTorch) y únicamente si la alineación está activa.
   - backend: si falta `lib\otterrip_core`, se restaura desde
     `otterrip-backend-*.tar.gz`.
 
@@ -49,6 +50,12 @@
 
 ### Fixed
 
+- **El arranque se quedaba "colgado" instalando librosa.** Se ejecutaba
+  `pip install -r requirements-align.txt`, que incluye `stable-ts` y arrastra
+  PyTorch (gigabytes), con la salida silenciada: podía tardar más de 10
+  minutos sin dar señales. Ahora se instala **solo `librosa`**, con salida
+  visible, `--only-binary` (falla rápido si no hay wheels para ese Python) y
+  solo cuando la auto-alineación está activa.
 - **`Invoke-PyCore` perdía argumentos**: el parámetro se llamaba `$Args`,
   que choca con la variable automática de PowerShell; `@Args` splateaba la
   automática (vacía) según cómo se llamara. Renombrado a `$PyArgs`.

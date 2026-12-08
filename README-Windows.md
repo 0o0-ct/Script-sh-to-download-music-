@@ -94,8 +94,8 @@ Además, OtterSplash funciona de forma autónoma en cada arranque:
 - Crea un entorno virtual privado en `%LOCALAPPDATA%\OtterSplash\venv` e instala
   allí `requirements.txt` (con reintento sin caché si falla). La primera
   instalación puede tardar unos minutos.
-- Intenta instalar **librosa** (opcional, para auto-alineción de letras); si
-  falla, el programa sigue funcionando y se reintenta más adelante.
+- Intenta instalar **librosa** (opcional, solo si la auto-alineación está
+  activa); nunca instala `stable-ts`/PyTorch. Si falla, el programa sigue funcionando.
 - Si falta `lib\otterrip_core`, lo **restaura** desde el paquete
   `otterrip-backend-*.tar.gz` incluido en la carpeta del proyecto.
 

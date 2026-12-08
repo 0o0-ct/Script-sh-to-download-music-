@@ -700,39 +700,34 @@ function Install-PythonDeps {
 }
 
 function Install-AlignmentDeps {
-    # librosa es opcional (auto-alineacion de letras). Se intenta instalar
-    # automaticamente, pero un fallo no rompe nada.
+    # librosa es OPCIONAL (auto-alineacion de letras). NUNCA se instala
+    # requirements-align.txt completo: incluye stable-ts, que arrastra
+    # PyTorch (gigabytes) y dejaba el arranque "colgado" durante muchos
+    # minutos. Aqui solo se instala librosa.
     param([switch]$Force)
     if (-not $PY_EXE) { return $false }
     if (Test-PyImport 'import librosa') { return $true }
 
-    $marker = Join-Path $STATE_DIR 'librosa_install_failed.txt'
-    if (-not $Force -and (Test-Path -LiteralPath $marker)) {
-        try {
-            $ageDays = ((Get-Date) - (Get-Item -LiteralPath $marker).LastWriteTime).TotalDays
-            if ($ageDays -lt 7) { return $false }
-        } catch {}
-    }
-
-    Say "  {y}⚙{/} Instalando soporte de alineacion (librosa)..."
-    $alignReq = Join-Path $SCRIPT_DIR 'requirements-align.txt'
     try {
-        if (Test-Path -LiteralPath $alignReq) {
-            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check -q -r $alignReq 2>$null | Out-Null
+        if (-not $Force) {
+            # Automatico: solo wheels (si numba/llvmlite no tienen wheel para
+            # este Python, pip falla rapido en vez de compilar durante horas)
+            # y con salida visible para que se vea que esta avanzando.
+            Say "  {y}⚙{/} Instalando soporte de alineacion (librosa, solo wheels)..."
+            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check --progress-bar off `
+                --only-binary=:all: --timeout 30 --retries 1 librosa | Out-Host
         } else {
-            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check -q librosa 2>$null | Out-Null
+            Say "  {y}⚙{/} Instalando librosa (puede tardar varios minutos)..."
+            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check --progress-bar off librosa | Out-Host
         }
     } catch {}
+
     if (Test-PyImport 'import librosa') {
-        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
         Say "  {g}✔{/} librosa disponible (auto-alineacion de letras)"
         return $true
     }
-    try {
-        if (-not (Test-Path -LiteralPath $STATE_DIR)) { New-Item -ItemType Directory -Path $STATE_DIR -Force | Out-Null }
-        (Get-Date).ToString('o') | Set-Content -LiteralPath $marker -Encoding ASCII
-    } catch {}
-    Say "  {y}⚠{/} librosa no se pudo instalar; la auto-alineacion queda desactivada (opcion 8 del menu de letras para reintentar)."
+    Say "  {y}⚠{/} librosa no disponible; la auto-alineacion queda desactivada."
+    if (-not $Force) { Say "  {y}  Opcion 8 del menu de letras para intentarlo de nuevo.{/}" }
     return $false
 }
 
@@ -817,8 +812,8 @@ function Install-Deps {
             if ($HAS_SYNCED) { Say "  {g}✔{/} syncedlyrics (Multi-Web)" }
             if ($HAS_LIBROSA) {
                 Say "  {g}✔{/} librosa (auto-alineacion de letras)"
-            } elseif ($HAS_LYRICS) {
-                # Opcional: se instala sola una vez; si falla se reintenta en 7 dias.
+            } elseif ($HAS_LYRICS -and $FETCH_LYRICS -and ($LYRICS_AUTO_ALIGN -or $LYRICS_SYNC_LEVEL -eq 'word')) {
+                # Solo si de verdad se va a usar (alineacion activa).
                 $script:HAS_LIBROSA = Install-AlignmentDeps
             }
         } else {

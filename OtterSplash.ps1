@@ -164,6 +164,9 @@ $script:WORK_DIR = ''
 $script:WORK_DONE = $false
 $script:CHILD_PIDS = @()
 $script:COMMON_FLAGS = @()
+$script:JS_RUNTIME_ARGS = @()
+$script:JS_RUNTIME_NAME = ''
+$script:YTDLP_HAS_JS_RUNTIMES = $null
 $script:QUEUE_TASK_ID = ''
 $script:QUEUE_ACTIVE_TASK = ''
 $script:DRY_RUN = $false
@@ -184,12 +187,35 @@ $script:COLORS = @{
 
 # ─── Logging global ────────────────────────────────────────────────────────
 $script:TRANSCRIPT_STARTED = $false
+function Remove-OldLogs {
+    # Conserva los logs de los ultimos 14 dias y como maximo 20 archivos.
+    try {
+        if (-not (Test-Path -LiteralPath $LOG_DIR -PathType Container)) { return }
+        $cutoff = (Get-Date).AddDays(-14)
+        foreach ($log in @(Get-ChildItem -LiteralPath $LOG_DIR -File -Filter 'ottersplash_*.log' -ErrorAction SilentlyContinue)) {
+            if ($log.LastWriteTime -lt $cutoff) {
+                Remove-Item -LiteralPath $log.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $remaining = @(Get-ChildItem -LiteralPath $LOG_DIR -File -Filter 'ottersplash_*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+        if ($remaining.Count -gt 20) {
+            foreach ($old in @($remaining | Select-Object -Skip 20)) {
+                Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {
+        Write-AppLog 'WARN' "No se pudieron limpiar los logs antiguos: $_"
+    }
+}
+
 function Start-AppLog {
     if ($script:TRANSCRIPT_STARTED) { return }
     try {
         if (-not (Test-Path $LOG_DIR)) {
             New-Item -ItemType Directory -Path $LOG_DIR -Force | Out-Null
         }
+        Remove-OldLogs
         $tsFile = Join-Path $LOG_DIR ("ottersplash_" + (Get-Date -Format 'yyyyMMdd_HHmmss') + ".log")
         Start-Transcript -Path $tsFile -IncludeInvocationHeader | Out-Null
         $script:TRANSCRIPT_STARTED = $true
@@ -279,9 +305,9 @@ function Say {
 
 function Ask([string]$Prompt) {
     try {
-        $input = Read-Host $Prompt
-        if ($null -eq $input) { return '' }
-        return $input.Trim()
+        $answer = Read-Host $Prompt
+        if ($null -eq $answer) { return '' }
+        return $answer.Trim()
     } catch {
         return ''
     }
@@ -296,6 +322,32 @@ function Confirm([string]$Prompt) {
     return $false
 }
 
+function Send-FinishNotification {
+    # Aviso de escritorio al terminar, solo con APIs incluidas en Windows/.NET.
+    param([string]$Title = 'OtterSplash', [string]$Message = '')
+    if (-not $OTTERRIP_NOTIFY -or -not $Message) { return }
+    $icon = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $icon = New-Object System.Windows.Forms.NotifyIcon
+        try {
+            $icon.Icon = [System.Drawing.SystemIcons]::Information
+            $icon.BalloonTipTitle = $Title
+            $icon.BalloonTipText = $Message
+            $icon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+            $icon.Visible = $true
+            $icon.ShowBalloonTip(5000)
+            # Mantener vivo el icono el tiempo del aviso (la API no bloquea).
+            Start-Sleep -Seconds 5
+        } finally {
+            $icon.Dispose()
+        }
+    } catch {
+        Write-AppLog 'WARN' "No se pudo mostrar la notificacion de fin: $_"
+    }
+}
+
 function Test-Cmd([string]$Name) {
     return [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue)
 }
@@ -307,6 +359,12 @@ function Test-PositiveInt($v) {
 function ConvertTo-SafeName([string]$s) {
     $s = $s -replace '[<>:"/\\|?*\x00-\x1f]', '_'
     return $s.Trim().TrimEnd('.', ' ')
+}
+
+function ConvertTo-MaskedProxy([string]$Value) {
+    # Enmascara usuario:clave@ en URLs (proxy) para consola/logs/transcript.
+    if (-not $Value) { return '' }
+    return [regex]::Replace($Value, '(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@]+@', '$1***@')
 }
 
 function ConvertTo-QuotedArg([string]$a) {
@@ -374,24 +432,28 @@ function Clean-FileNames {
             }
 
             # Colapsar espacios múltiples y recortar
-            $newStem = ($newStem -replace '\s+', ' ').Trim().Trim('- ', '.')
+            # OJO: .Trim('- ', '.') lanzaba una excepción en PowerShell 5.1
+            # (no convierte la cadena de dos caracteres a char[]) y el catch
+            # la ocultaba: la función nunca renombraba nada.
+            $newStem = ($newStem -replace '\s+', ' ').Trim().Trim([char[]]'- .')
 
             if ($newStem -and $newStem -ne $stem) {
                 $newName = $newStem + $ext
                 $newPath = Join-Path $f.DirectoryName $newName
                 # Evitar colisiones: si ya existe, agregar sufijo numérico
                 $counter = 1
-                $baseNewPath = $newPath
                 while (Test-Path -LiteralPath $newPath -PathType Leaf) {
-                    $newPath = Join-Path $f.DirectoryName ("{0} ({1}){2}" -f $newStem, $counter, $ext)
+                    $newName = "{0} ({1}){2}" -f $newStem, $counter, $ext
+                    $newPath = Join-Path $f.DirectoryName $newName
                     $counter++
                 }
-                Rename-Item -LiteralPath $f.FullName -NewName $newPath -ErrorAction SilentlyContinue
-                if ($counter -gt 1 -or (Test-Path -LiteralPath $newPath -PathType Leaf)) {
-                    $renamed++
-                }
+                # -NewName acepta solo el nombre, no la ruta completa.
+                Rename-Item -LiteralPath $f.FullName -NewName $newName -ErrorAction Stop
+                $renamed++
             }
-        } catch {}
+        } catch {
+            Write-AppLog 'WARN' "Clean-FileNames: no se pudo renombrar '$($f.FullName)': $_"
+        }
     }
     return $renamed
 }
@@ -407,43 +469,145 @@ function Update-SessionPath {
 }
 
 # ─── Configuracion persistente ─────────────────────────────────────────────
+# Lista unica de claves: la usan Load-Config (lista blanca) y Save-Config.
+$script:CONFIG_KEYS = @('AFMT','AQ','PP_VALUE','PROFILE_NAME','QUALITY_CHOICE','COVER_LOCAL',
+    'DUR_MIN','DUR_MAX','ALBUM_LAYOUT','FETCH_LYRICS','LYRICS_MODE','LRCLIB_HOST',
+    'LYRICS_LANG','LYRICS_PROVIDERS','LYRICS_PREFER_SYNCED','LYRICS_AUTO_ALIGN',
+    'LYRICS_UPGRADE_PLAIN','LYRICS_SYNC_LEVEL','LYRICS_SIDECAR','LYRICS_EMBED_STYLE',
+    'LYRICS_MIN_CONFIDENCE','LYRICS_OFFSET_MS','PARALLEL_JOBS','LAST_DOWNLOAD_FOLDER',
+    'MAX_RETRY_PASSES','NORMALIZE_VOLUME','NORMALIZE_MODE','KEEP_VIDEO_THUMBNAIL',
+    'OTTERRIP_PROXY','OTTERRIP_NOTIFY','OTTERRIP_CHECK_UPDATES',
+    'COOKIES_BROWSER','COOKIES_FILE')
+
+function Test-ConfigValue {
+    param([string]$Key, $Value)
+    switch ($Key) {
+        'AFMT'                 { return @('mp3','m4a','flac','opus','wav','original') -contains "$Value" }
+        'AQ'                   { return ("$Value".Length -le 32) }
+        'PP_VALUE'             { return ("$Value".Length -le 512) }
+        'PROFILE_NAME'         { return ("$Value".Length -ge 1 -and "$Value".Length -le 100) }
+        'QUALITY_CHOICE'       { return ((Test-PositiveInt $Value) -and ([int64]$Value -le 8)) }
+        'COVER_LOCAL'          { return ("$Value".Length -le 1024) }
+        'DUR_MIN'              { return ((Test-PositiveInt $Value) -and ([int64]$Value -le 86400)) }
+        'DUR_MAX'              { return ((Test-PositiveInt $Value) -and ([int64]$Value -le 86400)) }
+        'ALBUM_LAYOUT'         { return @('single','split') -contains "$Value" }
+        'FETCH_LYRICS'         { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'LYRICS_MODE'          { return @('embed','file') -contains "$Value" }
+        'LRCLIB_HOST'          { return ("$Value" -match '^https?://[^\s]+$') }
+        'LYRICS_LANG'          { return ("$Value".Length -le 32) }
+        'LYRICS_PROVIDERS'     { return ("$Value" -match '^[a-zA-Z0-9_,+-]+$' -and "$Value".Length -le 100) }
+        'LYRICS_PREFER_SYNCED' { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'LYRICS_AUTO_ALIGN'    { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'LYRICS_UPGRADE_PLAIN' { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'LYRICS_SYNC_LEVEL'    { return @('line','word') -contains "$Value" }
+        'LYRICS_SIDECAR'       { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'LYRICS_EMBED_STYLE'   { return @('lrc','txt') -contains "$Value" }
+        'LYRICS_MIN_CONFIDENCE' { return "$Value" -match '^([0-9]+(\.[0-9]+)?)$' -and [double]$Value -ge 0 -and [double]$Value -le 1 }
+        'LYRICS_OFFSET_MS'     { return "$Value" -match '^-?[0-9]+$' -and [int64]$Value -ge -60000 -and [int64]$Value -le 60000 }
+        'PARALLEL_JOBS'        { return ((Test-PositiveInt $Value) -and ([int64]$Value -le 32)) }
+        'LAST_DOWNLOAD_FOLDER' { return ("$Value".Length -le 1024) }
+        'MAX_RETRY_PASSES'     { return ("$Value" -match '^[0-9]+$' -and [int64]$Value -ge 0 -and [int64]$Value -le 10) }
+        'NORMALIZE_VOLUME'     { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'NORMALIZE_MODE'       { return @('replaygain','loudnorm') -contains "$Value" }
+        'KEEP_VIDEO_THUMBNAIL' { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'OTTERRIP_PROXY'       { return ("$Value".Length -le 2048) }
+        'OTTERRIP_NOTIFY'      { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'OTTERRIP_CHECK_UPDATES' { return ($Value -is [bool]) -or ("$Value" -match '^(?i:true|false)$') }
+        'COOKIES_BROWSER'      { return ("$Value".Length -le 100) }
+        'COOKIES_FILE'         { return ("$Value".Length -le 1024) }
+        default                { return $false }
+    }
+}
+
+function Convert-ConfigValue {
+    param([string]$Key, $Value)
+    switch ($Key) {
+        'FETCH_LYRICS'          { return [System.Convert]::ToBoolean($Value) }
+        'LYRICS_PREFER_SYNCED'  { return [System.Convert]::ToBoolean($Value) }
+        'LYRICS_AUTO_ALIGN'     { return [System.Convert]::ToBoolean($Value) }
+        'LYRICS_UPGRADE_PLAIN'  { return [System.Convert]::ToBoolean($Value) }
+        'LYRICS_SIDECAR'        { return [System.Convert]::ToBoolean($Value) }
+        'NORMALIZE_VOLUME'      { return [System.Convert]::ToBoolean($Value) }
+        'KEEP_VIDEO_THUMBNAIL'  { return [System.Convert]::ToBoolean($Value) }
+        'OTTERRIP_NOTIFY'       { return [System.Convert]::ToBoolean($Value) }
+        'OTTERRIP_CHECK_UPDATES' { return [System.Convert]::ToBoolean($Value) }
+        'QUALITY_CHOICE'        { return [int]$Value }
+        'DUR_MIN'               { return [int]$Value }
+        'DUR_MAX'               { return [int]$Value }
+        'PARALLEL_JOBS'         { return [int]$Value }
+        'MAX_RETRY_PASSES'      { return [int]$Value }
+        'LYRICS_OFFSET_MS'      { return [int]$Value }
+        'LYRICS_MIN_CONFIDENCE' { return [double]$Value }
+        default                 { return [string]$Value }
+    }
+}
+
 function Load-Config {
-    if (-not (Test-Path $CONFIG_FILE)) { return }
+    if (-not (Test-Path -LiteralPath $CONFIG_FILE -PathType Leaf)) { return }
     try {
-        $json = Get-Content $CONFIG_FILE -Raw -Encoding UTF8 | ConvertFrom-Json
+        $json = Get-Content -LiteralPath $CONFIG_FILE -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $json) { throw 'config.json vacio o sin objeto JSON' }
+        $loaded = 0
         foreach ($prop in $json.PSObject.Properties) {
             $key = $prop.Name
-            $value = $prop.Value
-            if ($key -in (Get-Variable -Scope Script).Name) {
-                Set-Variable -Scope Script -Name $key -Value $value
+            # Lista blanca: solo claves conocidas, nunca nombres arbitrarios.
+            if ($key -notin $script:CONFIG_KEYS) {
+                Write-Log 'WARN' "Clave de config desconocida ignorada: $key"
+                continue
             }
+            if (-not (Test-ConfigValue -Key $key -Value $prop.Value)) {
+                Write-Log 'WARN' "Valor invalido para ${key}: '$($prop.Value)' (se mantiene el predeterminado)"
+                continue
+            }
+            $value = Convert-ConfigValue -Key $key -Value $prop.Value
+            Set-Variable -Scope Script -Name $key -Value $value
+            $loaded++
         }
-        Write-Log 'INFO' "Config cargada desde $CONFIG_FILE"
+        if (-not ([int64]$script:DUR_MIN -lt [int64]$script:DUR_MAX)) {
+            Write-Log 'WARN' "Rango de duracion invalido (DUR_MIN >= DUR_MAX); se usan 60/480"
+            $script:DUR_MIN = 60
+            $script:DUR_MAX = 480
+        }
+        Write-Log 'INFO' "Config cargada desde $CONFIG_FILE ($loaded clave(s))"
     } catch {
-        Write-Log 'WARN' "No se pudo cargar la configuracion: $_"
+        # config.json corrupto: conservarlo para diagnostico y seguir con defaults.
+        $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+        $corrupt = "$CONFIG_FILE.corrupt-$stamp"
+        try {
+            Move-Item -LiteralPath $CONFIG_FILE -Destination $corrupt -Force -ErrorAction Stop
+            Write-Log 'WARN' "config.json corrupto; renombrado a $corrupt"
+            Say "  {y}⚠ config.json corrupto; se renombro a $corrupt y se usan los valores por defecto.{/}"
+        } catch {
+            Write-Log 'ERROR' "config.json corrupto y no se pudo renombrar: $_"
+            Say "  {y}⚠ config.json corrupto; se usan los valores por defecto.{/}"
+        }
     }
 }
 
 function Save-Config {
-    $keys = @('AFMT','AQ','PP_VALUE','PROFILE_NAME','QUALITY_CHOICE','COVER_LOCAL',
-        'DUR_MIN','DUR_MAX','ALBUM_LAYOUT','FETCH_LYRICS','LYRICS_MODE','LRCLIB_HOST',
-        'LYRICS_LANG','LYRICS_PROVIDERS','LYRICS_PREFER_SYNCED','LYRICS_AUTO_ALIGN',
-        'LYRICS_UPGRADE_PLAIN','LYRICS_SYNC_LEVEL','LYRICS_SIDECAR','LYRICS_EMBED_STYLE',
-        'LYRICS_MIN_CONFIDENCE','LYRICS_OFFSET_MS','PARALLEL_JOBS','LAST_DOWNLOAD_FOLDER',
-        'MAX_RETRY_PASSES','NORMALIZE_VOLUME','NORMALIZE_MODE','KEEP_VIDEO_THUMBNAIL',
-        'OTTERRIP_PROXY','OTTERRIP_NOTIFY','OTTERRIP_CHECK_UPDATES',
-        'COOKIES_BROWSER','COOKIES_FILE')
     $obj = @{}
-    foreach ($k in $keys) {
+    foreach ($k in $script:CONFIG_KEYS) {
         $v = Get-Variable -Scope Script -Name $k -ValueOnly
         $obj[$k] = $v
     }
+    $tmp = $null
     try {
-        if (-not (Test-Path $CONFIG_DIR)) { New-Item -ItemType Directory -Path $CONFIG_DIR -Force | Out-Null }
-        $obj | ConvertTo-Json -Depth 5 | Set-Content $CONFIG_FILE -Encoding UTF8
+        if (-not (Test-Path -LiteralPath $CONFIG_DIR)) {
+            New-Item -ItemType Directory -Path $CONFIG_DIR -Force | Out-Null
+        }
+        # Escritura atomica: archivo temporal + Move-Item -Force.
+        $tmp = Join-Path $CONFIG_DIR ('config.json.tmp-' + [guid]::NewGuid().ToString('N'))
+        $jsonText = $obj | ConvertTo-Json -Depth 5
+        [System.IO.File]::WriteAllText($tmp, $jsonText, (New-Object System.Text.UTF8Encoding($true)))
+        Move-Item -LiteralPath $tmp -Destination $CONFIG_FILE -Force -ErrorAction Stop
+        $tmp = $null
         Write-Log 'INFO' "Config guardada en $CONFIG_FILE"
     } catch {
         Write-Log 'ERROR' "No se pudo guardar la configuracion: $_"
+    } finally {
+        if ($tmp -and (Test-Path -LiteralPath $tmp)) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -503,16 +667,84 @@ function Install-Tool {
     return $false
 }
 
+function Enable-Tls12 {
+    try {
+        # -bor (no asignacion) para no desactivar TLS 1.3 en PowerShell 7+.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {
+        Write-AppLog 'WARN' "No se pudo habilitar TLS 1.2: $_"
+    }
+}
+
+function ConvertTo-TextContent {
+    # Invoke-WebRequest devuelve byte[] en PowerShell 7 para algunos tipos
+    # MIME; sin decodificarlo, el hash se perderia y no se verificaria nada.
+    param($Content)
+    if ($null -eq $Content) { return '' }
+    if ($Content -is [byte[]]) { return [System.Text.Encoding]::UTF8.GetString($Content) }
+    return [string]$Content
+}
+
+function Get-Sha256FromText {
+    param([string]$Text, [string]$FileName = '')
+    if (-not $Text) { return '' }
+    if ($FileName) {
+        foreach ($line in ($Text -split "`r?`n")) {
+            if ($line -match [regex]::Escape($FileName) -and $line -match '([0-9a-fA-F]{64})') {
+                return $Matches[1].ToLower()
+            }
+        }
+    }
+    if ($Text -match '([0-9a-fA-F]{64})') { return $Matches[1].ToLower() }
+    return ''
+}
+
+function Test-FileSha256 {
+    param([string]$Path, [string]$ExpectedHash, [string]$Label = 'archivo')
+    if (-not $ExpectedHash) { return $true }
+    try {
+        $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+    } catch {
+        Write-AppLog 'WARN' "No se pudo calcular el SHA-256 de ${Label}: $_"
+        return $false
+    }
+    if ($actual -ne $ExpectedHash.ToLower()) {
+        Write-AppLog 'ERROR' "SHA-256 de ${Label} no coincide: esperado=$($ExpectedHash.ToLower()) actual=$actual"
+        return $false
+    }
+    return $true
+}
+
 function Install-FfmpegDirect {
     # Ultimo recurso sin gestores de paquetes: descargar el build de gyan.dev
     # y dejar ffmpeg.exe/ffprobe.exe en bin\ (que ya esta en el PATH de la app).
     $zipUrl = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+    $shaUrl = $zipUrl + '.sha256'
     $zip = Join-Path $env:TEMP ('ffmpeg_' + [guid]::NewGuid().ToString('N') + '.zip')
     $extract = Join-Path $env:TEMP ('ffmpeg_' + [guid]::NewGuid().ToString('N'))
+    $prevProgress = $ProgressPreference
     try {
         Say "  {y}⚙{/} Descargando ffmpeg directamente (puede tardar un poco)..."
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Enable-Tls12
+        # En PowerShell 5.1 la barra de progreso hace muy lenta la descarga
+        # de ~80 MB; se desactiva solo durante la descarga y se restaura.
+        $ProgressPreference = 'SilentlyContinue'
+
+        $expectedHash = ''
+        try {
+            $shaText = ConvertTo-TextContent (Invoke-WebRequest -UseBasicParsing -Uri $shaUrl -TimeoutSec 30 -ErrorAction Stop).Content
+            $expectedHash = Get-Sha256FromText -Text $shaText
+        } catch {
+            Write-AppLog 'WARN' "No se pudo obtener el SHA-256 de ffmpeg: $_"
+        }
+        if (-not $expectedHash) {
+            Say "  {y}⚠{/} Sin SHA-256 disponible para ffmpeg; se continua sin verificacion."
+        }
+
         Invoke-WebRequest -UseBasicParsing -Uri $zipUrl -OutFile $zip -ErrorAction Stop
+        if ($expectedHash -and -not (Test-FileSha256 -Path $zip -ExpectedHash $expectedHash -Label 'ffmpeg.zip')) {
+            throw 'la verificacion SHA-256 de ffmpeg fallo'
+        }
         Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force -ErrorAction Stop
         $exe = Get-ChildItem -Path $extract -Recurse -Filter 'ffmpeg.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $exe) { return $false }
@@ -524,8 +756,10 @@ function Install-FfmpegDirect {
         return (Test-Cmd ffmpeg)
     } catch {
         Say "  {r}✘ Error al descargar ffmpeg: $_{/}"
+        Write-AppLog 'ERROR' "Fallo la instalacion directa de ffmpeg: $_"
         return $false
     } finally {
+        $ProgressPreference = $prevProgress
         Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -550,12 +784,73 @@ function Install-Ffmpeg {
     return $false
 }
 
+function Get-YtDlpUpdateStampFile {
+    return (Join-Path $STATE_DIR 'ytdlp_last_update.txt')
+}
+
+function Test-YtDlpShouldUpdate {
+    if (-not $OTTERRIP_CHECK_UPDATES) { return $false }
+    $cmd = Get-Command yt-dlp -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd -or -not $cmd.Source) { return $false }
+    # Solo el yt-dlp.exe que gestiona OtterSplash en bin\. Nunca el de
+    # winget/scoop/choco (actualizarlo por nuestra cuenta puede romperlo).
+    try {
+        $binPrefix = [IO.Path]::GetFullPath($BIN_DIR).TrimEnd('\') + '\'
+        if (-not $cmd.Source.StartsWith($binPrefix, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    } catch {
+        Write-AppLog 'WARN' "No se pudo comparar la ruta de yt-dlp con BIN_DIR: $_"
+        return $false
+    }
+    $stampFile = Get-YtDlpUpdateStampFile
+    if (Test-Path -LiteralPath $stampFile -PathType Leaf) {
+        try {
+            $raw = (Get-Content -LiteralPath $stampFile -Raw -ErrorAction Stop).Trim()
+            if ($raw) {
+                $last = [datetime]::Parse($raw, [Globalization.CultureInfo]::InvariantCulture)
+                if (((Get-Date) - $last).TotalHours -lt 24) { return $false }
+            }
+        } catch {
+            Write-AppLog 'WARN' "Marca de actualizacion de yt-dlp ilegible; se ignora: $_"
+        }
+    }
+    return $true
+}
+
+function Set-YtDlpUpdateStamp {
+    try {
+        if (-not (Test-Path -LiteralPath $STATE_DIR)) {
+            New-Item -ItemType Directory -Path $STATE_DIR -Force | Out-Null
+        }
+        [IO.File]::WriteAllText((Get-YtDlpUpdateStampFile), (Get-Date -Format 'o'), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Write-AppLog 'WARN' "No se pudo guardar la marca de actualizacion de yt-dlp: $_"
+    }
+}
+
 function Install-YtDlp {
     if (Test-Cmd yt-dlp) {
         $v = (& yt-dlp --version 2>$null)
         Say "  {g}✔{/} yt-dlp $v"
-        Say "  {y}⟳{/} Actualizando yt-dlp..."
-        try { & yt-dlp -U --quiet 2>$null | Out-Null } catch {}
+        if (Test-YtDlpShouldUpdate) {
+            Say "  {y}⟳{/} Actualizando yt-dlp..."
+            $prevEap = $ErrorActionPreference
+            $rc = -1
+            try {
+                # En 5.1 el stderr nativo con EAP Stop aborta el script.
+                $ErrorActionPreference = 'Continue'
+                & yt-dlp -U --quiet 2>$null | Out-Null
+                $rc = $LASTEXITCODE
+            } catch {
+                Write-AppLog 'WARN' "Fallo la actualizacion de yt-dlp: $_"
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            # Se marca el intento aunque falle: como maximo una vez cada 24 h.
+            Set-YtDlpUpdateStamp
+            if ($rc -ne 0) { Say "  {y}⚠{/} No se pudo actualizar yt-dlp (se reintentara manana)." }
+        } elseif (-not $OTTERRIP_CHECK_UPDATES) {
+            Say "  {d}Actualizaciones de yt-dlp desactivadas (OTTERRIP_CHECK_UPDATES=false).{/}"
+        }
         return $true
     }
     Say "  {y}⚙{/} Instalando yt-dlp..."
@@ -565,13 +860,32 @@ function Install-YtDlp {
     }
     # Fallback: descarga directa
     Say "  {y}⚙{/} Descargando yt-dlp.exe desde GitHub..."
+    $prevProgress = $ProgressPreference
     try {
         if (-not (Test-Path $BIN_DIR)) { New-Item -ItemType Directory -Path $BIN_DIR -Force | Out-Null }
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Enable-Tls12
+        $ProgressPreference = 'SilentlyContinue'
         $ytdlpExe = Join-Path $BIN_DIR 'yt-dlp.exe'
+
+        $expectedHash = ''
+        try {
+            $sumsUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS'
+            $sumsText = ConvertTo-TextContent (Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl -TimeoutSec 30 -ErrorAction Stop).Content
+            $expectedHash = Get-Sha256FromText -Text $sumsText -FileName 'yt-dlp.exe'
+        } catch {
+            Write-AppLog 'WARN' "No se pudo obtener el SHA-256 de yt-dlp: $_"
+        }
+        if (-not $expectedHash) {
+            Say "  {y}⚠{/} Sin SHA-256 disponible para yt-dlp; se continua sin verificacion."
+        }
+
         Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $ytdlpExe -ErrorAction Stop
         if ((Get-Item -LiteralPath $ytdlpExe).Length -lt 1MB) {
             throw 'la descarga de yt-dlp quedo incompleta'
+        }
+        if ($expectedHash -and -not (Test-FileSha256 -Path $ytdlpExe -ExpectedHash $expectedHash -Label 'yt-dlp.exe')) {
+            Remove-Item -LiteralPath $ytdlpExe -Force -ErrorAction SilentlyContinue
+            throw 'la verificacion SHA-256 de yt-dlp fallo'
         }
         Update-SessionPath
         if (Test-Cmd yt-dlp) {
@@ -580,6 +894,9 @@ function Install-YtDlp {
         }
     } catch {
         Say "  {r}✘ Error al descargar yt-dlp: $_{/}"
+        Write-AppLog 'ERROR' "Fallo la instalacion directa de yt-dlp: $_"
+    } finally {
+        $ProgressPreference = $prevProgress
     }
     Say "  {r}✘ No se pudo instalar yt-dlp. Instalelo manualmente: winget install yt-dlp.yt-dlp{/}"
     return $false
@@ -588,7 +905,9 @@ function Install-YtDlp {
 function Find-Python {
     # Launchers en PATH + instalaciones tipicas que aun no estan en PATH
     # (recien instaladas o instaladas "solo para mi").
-    $candidates = @('py -3', 'python', 'python3')
+    # Probamos versiones concretas antes que "py -3" generico: librosa/numba
+    # publican wheels para 3.11-3.13 y fallan al compilar en versiones nuevas.
+    $candidates = @('py -3.12', 'py -3.13', 'py -3.11', 'py -3', 'python', 'python3')
     foreach ($pattern in @(
             "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe",
             "$env:ProgramFiles\Python3*\python.exe",
@@ -731,35 +1050,211 @@ function Install-AlignmentDeps {
     return $false
 }
 
+function Get-BackendArchiveVersion {
+    param([string]$Name)
+    if ($Name -match '^otterrip-backend-v?(\d+)\.(\d+)\.(\d+)\.tar\.gz$') {
+        return [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+    }
+    return $null
+}
+
 function Ensure-Backend {
     # Si falta lib\otterrip_core, intentar restaurarlo desde el paquete
     # otterrip-backend-*.tar.gz que viaja junto al lanzador.
     $coreEntry = Join-Path $LIB_DIR 'otterrip_core\__main__.py'
     if (Test-Path -LiteralPath $coreEntry) { return $true }
 
-    $archive = Get-ChildItem -LiteralPath $SCRIPT_DIR -Filter 'otterrip-backend-*.tar.gz' -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | Select-Object -First 1
-    if (-not $archive) { return $false }
     if (-not (Test-Cmd tar)) {
         Say "  {y}⚠{/} Backend ausente y 'tar' no disponible para restaurarlo."
         return $false
     }
 
+    # 1) Paquete exacto de la version actual en packages\.
+    # 2) Si no existe, tar.gz de la raiz, eligiendo por version semantica
+    #    (no por orden alfabetico: v7.3.4 < v8.0.0).
+    $archive = $null
+    $packagesDir = Join-Path $SCRIPT_DIR 'packages'
+    $preferred = Join-Path $packagesDir ("otterrip-backend-v$OTTERRIP_VERSION.tar.gz")
+    if (Test-Path -LiteralPath $preferred -PathType Leaf) {
+        $archive = Get-Item -LiteralPath $preferred
+    } else {
+        $ranked = @()
+        try {
+            foreach ($candidate in @(Get-ChildItem -LiteralPath $SCRIPT_DIR -File -Filter 'otterrip-backend-*.tar.gz' -ErrorAction SilentlyContinue)) {
+                $ver = Get-BackendArchiveVersion $candidate.Name
+                if ($null -ne $ver) {
+                    $ranked += [pscustomobject]@{ File = $candidate; Version = $ver }
+                }
+            }
+        } catch {
+            Write-AppLog 'WARN' "No se pudieron enumerar los paquetes del backend: $_"
+        }
+        $pick = $ranked | Sort-Object -Property Version -Descending | Select-Object -First 1
+        if ($pick) { $archive = $pick.File }
+    }
+    if (-not $archive) { return $false }
+
+    $archiveVersion = Get-BackendArchiveVersion $archive.Name
+    $sameVersion = ($null -ne $archiveVersion) -and ("$archiveVersion" -eq "$OTTERRIP_VERSION")
+
+    # Verificacion SHA-256 con el hash publicado en el lanzador Linux, solo
+    # cuando el paquete es de la misma version. Sin hash disponible se avisa
+    # y se continua (el arranque autonomo no debe romperse).
+    $linuxScript = Join-Path $SCRIPT_DIR 'Down-Linux-music_v7.sh'
+    if ($sameVersion) {
+        $expectedHash = ''
+        if (Test-Path -LiteralPath $linuxScript -PathType Leaf) {
+            try {
+                $match = Select-String -LiteralPath $linuxScript -Pattern '^\s*BACKEND_SHA256="?([0-9a-fA-F]{64})"?' | Select-Object -First 1
+                if ($match) { $expectedHash = $match.Matches[0].Groups[1].Value.ToLower() }
+            } catch {
+                Write-AppLog 'WARN' "No se pudo leer BACKEND_SHA256 de Down-Linux-music_v7.sh: $_"
+            }
+        }
+        if ($expectedHash) {
+            try {
+                $actualHash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+            } catch {
+                Write-AppLog 'WARN' "No se pudo calcular el SHA-256 de $($archive.Name): $_"
+                $actualHash = ''
+            }
+            if ($actualHash -and $actualHash -ne $expectedHash) {
+                Say "  {y}⚠{/} SHA-256 de $($archive.Name) no coincide con el esperado; no se usara."
+                Write-AppLog 'ERROR' "SHA-256 del backend no coincide: esperado=$expectedHash actual=$actualHash"
+                return $false
+            }
+            if ($actualHash) {
+                Write-AppLog 'INFO' "SHA-256 del backend verificado ($($archive.Name))."
+            } else {
+                Say "  {y}⚠{/} No se pudo verificar el SHA-256 del backend; se continua sin verificacion."
+            }
+        } else {
+            Say "  {y}⚠{/} No hay SHA-256 disponible para el backend; se continua sin verificacion."
+            Write-AppLog 'WARN' "Sin BACKEND_SHA256 disponible; no se verifica $($archive.Name)"
+        }
+    }
+
+    # Antes de extraer: rechazar rutas absolutas, '..' o unidades (C:).
+    $listing = @()
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $listing = @(& tar -tzf $archive.FullName 2>$null)
+        $listRc = $LASTEXITCODE
+    } catch {
+        Write-AppLog 'WARN' "No se pudo listar $($archive.Name): $_"
+        return $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($listRc -ne 0 -or $listing.Count -eq 0) {
+        Say "  {y}⚠{/} No se pudo inspeccionar $($archive.Name); no se usara."
+        Write-AppLog 'WARN' "tar -tzf fallo para $($archive.Name) (rc=$listRc)"
+        return $false
+    }
+    foreach ($entry in $listing) {
+        $entryPath = "$entry".Trim()
+        if (-not $entryPath) { continue }
+        $entryPath = $entryPath -replace '^\./', ''
+        if ($entryPath -match '^[\\/]' -or $entryPath -match '^[A-Za-z]:' -or (($entryPath -split '[\\/]') -contains '..')) {
+            Say "  {y}⚠{/} $($archive.Name) contiene rutas no seguras; no se usara."
+            Write-AppLog 'ERROR' "Entrada insegura en el tar del backend: $entry"
+            return $false
+        }
+    }
+
     Say "  {y}⚙{/} Restaurando backend Python desde $($archive.Name)..."
     $tmp = Join-Path $env:TEMP ('otter_backend_' + [guid]::NewGuid().ToString('N'))
+    $prevEap = $ErrorActionPreference
     try {
         New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $ErrorActionPreference = 'Continue'
         & tar -xzf $archive.FullName -C $tmp 2>$null | Out-Null
+        $extractRc = $LASTEXITCODE
+        if ($extractRc -ne 0) { throw "tar -xzf devolvio $extractRc" }
         $found = Get-ChildItem -Path $tmp -Recurse -Directory -Filter 'otterrip_core' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $found) { return $false }
+        if (-not $found) { throw 'el paquete no contiene otterrip_core' }
         if (-not (Test-Path -LiteralPath $LIB_DIR)) { New-Item -ItemType Directory -Path $LIB_DIR -Force | Out-Null }
         Copy-Item -LiteralPath $found.FullName -Destination $LIB_DIR -Recurse -Force
         return (Test-Path -LiteralPath $coreEntry)
     } catch {
+        Write-AppLog 'ERROR' "No se pudo restaurar el backend desde $($archive.Name): $_"
         return $false
     } finally {
+        $ErrorActionPreference = $prevEap
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Test-YtDlpSupportsJsRuntimes {
+    if ($null -ne $script:YTDLP_HAS_JS_RUNTIMES) { return [bool]$script:YTDLP_HAS_JS_RUNTIMES }
+    $bin = $YTDLP_BIN
+    if (-not $bin) {
+        $cmd = Get-Command yt-dlp -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd) { $bin = $cmd.Source }
+    }
+    if (-not $bin) { return $false }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $helpText = (& $bin --help 2>$null | Out-String)
+        $script:YTDLP_HAS_JS_RUNTIMES = [bool]($helpText -match '--js-runtimes')
+    } catch {
+        Write-AppLog 'WARN' "No se pudo consultar --help de yt-dlp: $_"
+        $script:YTDLP_HAS_JS_RUNTIMES = $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return [bool]$script:YTDLP_HAS_JS_RUNTIMES
+}
+
+function Initialize-JsRuntime {
+    # YouTube necesita un runtime JS externo. deno lo habilita yt-dlp solo;
+    # node/bun/quickjs requieren --js-runtimes (si la version lo admite).
+    param([switch]$NoInstall)
+    $script:JS_RUNTIME_ARGS = @()
+    $script:JS_RUNTIME_NAME = ''
+
+    if (Test-Cmd deno) {
+        $script:JS_RUNTIME_NAME = 'deno'
+        return $true
+    }
+    foreach ($runtime in @('node', 'bun', 'qjs')) {
+        if (-not (Test-Cmd $runtime)) { continue }
+        $runtimeName = if ($runtime -eq 'qjs') { 'quickjs' } else { $runtime }
+        $script:JS_RUNTIME_NAME = $runtime
+        if (Test-YtDlpSupportsJsRuntimes) {
+            $script:JS_RUNTIME_ARGS = @('--js-runtimes', $runtimeName)
+            Say "  {g}✔{/} Runtime JS: $runtime (para YouTube)"
+        } else {
+            Say "  {y}⚠{/} yt-dlp no admite --js-runtimes; actualiza yt-dlp para usar $runtime."
+        }
+        return $true
+    }
+
+    Say "  {y}⚠{/} Sin runtime JS (deno/node/bun/quickjs): algunas descargas de YouTube pueden fallar."
+    if (-not $NoInstall -and (Test-Cmd winget)) {
+        if (Confirm "Instalar Deno ahora con winget (DenoLand.Deno)") {
+            Say "  {y}⚙{/} Instalando Deno con winget..."
+            $prevEap = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & winget install -e --id DenoLand.Deno --accept-source-agreements --accept-package-agreements 2>$null | Out-Host
+            } catch {
+                Write-AppLog 'WARN' "Fallo la instalacion de Deno con winget: $_"
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            Update-SessionPath
+            if (Test-Cmd deno) {
+                $script:JS_RUNTIME_NAME = 'deno'
+                Say "  {g}✔{/} Deno instalado (runtime JS para YouTube)."
+                return $true
+            }
+            Say "  {y}⚠{/} Deno no quedo disponible en el PATH."
+        }
+    }
+    return $false
 }
 
 function Install-Deps {
@@ -777,6 +1272,10 @@ function Install-Deps {
         exit 1
     }
     $script:YTDLP_BIN = (Get-Command yt-dlp -CommandType Application -ErrorAction SilentlyContinue).Source
+
+    # Runtime JS para YouTube (deno/node/bun/quickjs)
+    $script:YTDLP_HAS_JS_RUNTIMES = $null
+    [void](Initialize-JsRuntime)
 
     # Python + mutagen (se instala solo si falta: el programa es autonomo)
     if (-not (Find-Python)) {
@@ -872,13 +1371,14 @@ function Repair-Metadata {
     if (-not $HAS_MUTAGEN -or -not $PY_EXE) { return }
 
     $pyScript = @'
-import sys, re
+import sys, re, base64
 from pathlib import Path
 try:
     from mutagen.mp3 import MP3
     from mutagen.id3 import ID3, TIT2, TPE1, APIC, ID3NoHeaderError
     from mutagen.flac import FLAC, Picture
     from mutagen.mp4 import MP4, MP4Cover
+    from mutagen.oggopus import OggOpus
 except ImportError:
     sys.exit(0)
 
@@ -947,18 +1447,19 @@ for fp in sorted(target.rglob("*" + ext)):
                 audio.tags["covr"] = [MP4Cover(cover_data, imageformat=fmt_c)]
             audio.save()
         elif fmt == "opus":
-            audio = MP4(fp)
-            if audio.tags is None: audio.add_tags()
-            artist = (audio.tags.get("\xa9ART") or [""])[0]
-            title = (audio.tags.get("\xa9nam") or [""])[0]
+            # Opus es Ogg, no MP4: usar OggOpus (Vorbis comments).
+            audio = OggOpus(fp)
+            artist = (audio.get("artist") or [""])[0]
+            title = (audio.get("title") or [""])[0]
             if not artist and title:
                 m = PATTERN.match(title)
                 if m:
-                    audio.tags["\xa9ART"] = [m.group("artist")]
-                    audio.tags["\xa9nam"] = [m.group("title")]
+                    audio["artist"] = [m.group("artist")]
+                    audio["title"] = [m.group("title")]
             if cover_data:
-                fmt_c = MP4Cover.FORMAT_PNG if cover_mime == "image/png" else MP4Cover.FORMAT_JPEG
-                audio.tags["covr"] = [MP4Cover(cover_data, imageformat=fmt_c)]
+                pic = Picture()
+                pic.type = 3; pic.mime = cover_mime; pic.desc = "Cover"; pic.data = cover_data
+                audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
             audio.save()
         count += 1
     except Exception:
@@ -988,7 +1489,7 @@ function Invoke-Lyrics {
     # Intento con py_core primero
     try {
         $result = Invoke-PyCore @('lyrics', $Dir, $Fmt)
-        if ($LASTEXITCODE -eq 0) { return }
+        if ($result -eq 0) { return }
     } catch {}
 
     # Fallback a script Python embebido
@@ -1327,6 +1828,7 @@ function Get-UrlInfo {
 
     $fmt = '%(playlist_id|)s~~~%(playlist_title|)s~~~%(playlist_count|)s~~~%(album|)s~~~%(title|)s'
     $common = @('--print', $fmt, '--no-warnings', '--playlist-items', '1', '--ignore-errors')
+    if ($script:JS_RUNTIME_ARGS.Count -gt 0) { $common += $script:JS_RUNTIME_ARGS }
 
     $line = (& $YTDLP_BIN @common '--no-playlist' $Url 2>$null | Select-Object -First 1)
     if (-not $line) { $line = (& $YTDLP_BIN @common $Url 2>$null | Select-Object -First 1) }
@@ -1443,6 +1945,7 @@ function Show-MainMenu {
         Say "  {c}19){/} Organizar biblioteca (plantillas)"
         Say "  {c}20){/} Suscripciones a playlists"
         Say "  {c}21){/} Restablecer valores predeterminados"
+        Say "  {c}22){/} Opciones avanzadas (normalizacion, reintentos, avisos)"
         Say "  {c}0){/} Salir"
         Say ""
         $op = Ask "  Opcion"
@@ -1475,6 +1978,7 @@ function Show-MainMenu {
             '19' { Show-OrganizeMenu }
             '20' { Show-SubscriptionsMenu }
             '21' { Show-ResetDefaultsMenu }
+            '22' { Show-AdvancedMenu }
             '0' { Say "`n  {g}¡Hasta luego!{/}`n"; exit 0 }
             default { Say "  {r}Opcion invalida.{/}"; Start-Sleep -Seconds 1 }
         }
@@ -1532,6 +2036,10 @@ function Show-ParallelMenu {
         $nInt = [int]$n
         $script:PARALLEL_JOBS = Normalize-Jobs $nInt; Save-Config
         Say "  {g}✔ Workers: $PARALLEL_JOBS{/}"
+        if ($PARALLEL_JOBS -gt 8) {
+            Say "  {y}⚠ Con mas de 8 workers aumenta el riesgo de errores 429 de YouTube.{/}"
+            Write-AppLog 'WARN' "PARALLEL_JOBS=$PARALLEL_JOBS (>8): riesgo de errores 429"
+        }
     } else { Say "  {r}Invalido. Elija entre 1 y 32.{/}" }
     Start-Sleep -Seconds 1
 }
@@ -1768,6 +2276,7 @@ function Invoke-DownloadMenu {
         # letras (py_core lyrics) busca letra sincronizada en todas las
         # plataformas e incrusta esa. Descargar los captions automáticos
         # haría que la pista se viera como "ya tiene letras" con texto basura.
+        if ($JS_RUNTIME_ARGS.Count -gt 0) { $flags += $JS_RUNTIME_ARGS }
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }
         if ($AFMT -eq 'mp3') { $flags += @('--postprocessor-args', 'ffmpeg:-id3v2_version 3 -write_id3v1 1') }
         if ($COOKIES_BROWSER) { $flags += @('--cookies-from-browser', $COOKIES_BROWSER) }
@@ -1782,7 +2291,10 @@ function Invoke-DownloadMenu {
 
         $since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5
         $status = 0
+        $okCount = 0
+        $errCount = 0
         $session = [IO.Path]::GetTempFileName()
+        try {
 
         if ($PARALLEL_JOBS -gt 1 -and $typeMode -ne 'song') {
             Say "  Modo:     {m}PARALELO — $PARALLEL_JOBS workers{/}"
@@ -1868,6 +2380,8 @@ function Invoke-DownloadMenu {
                 }
                 Complete-DownloadBar
             }
+            $okCount = $ok
+            $errCount = $err
             $status = if ($err -gt 0) { 1 } else { 0 }
         } else {
             Say "  Modo:     {c}Secuencial{/}"
@@ -1879,8 +2393,27 @@ function Invoke-DownloadMenu {
             if ($typeMode -ne 'song' -and $DET_COUNT -match '^\d+$' -and [int]$DET_COUNT -gt 0) {
                 $totalHint = [int]$DET_COUNT
             }
-            Say "  {d}Comando yt-dlp: $YTDLP_BIN $($cmd -join ' ') $url{/}"
+            $cmdText = ConvertTo-MaskedProxy ("$YTDLP_BIN " + ($cmd -join ' ') + " $url")
+            Say "  {d}Comando yt-dlp: $cmdText{/}"
             $status = Invoke-YtDlpWithProgress -YtDlpBin $YTDLP_BIN -Arguments $cmd -Url $url -TotalHint $totalHint
+        }
+
+        # Reintento acotado de pistas fallidas (MAX_RETRY_PASSES). El archivo
+        # --download-archive evita volver a bajar las que ya terminaron.
+        if ($status -ne 0 -and [int]$MAX_RETRY_PASSES -gt 0) {
+            $retryPass = 0
+            while ($status -ne 0 -and $retryPass -lt [int]$MAX_RETRY_PASSES) {
+                $retryPass++
+                Say ""
+                Say "  {y}↻{/} Reintentando pistas fallidas (pasada $retryPass/$MAX_RETRY_PASSES)..."
+                Start-Sleep -Seconds 3
+                $retryHint = 1
+                if ($typeMode -ne 'song' -and $DET_COUNT -match '^\d+$' -and [int]$DET_COUNT -gt 0) {
+                    $retryHint = [int]$DET_COUNT
+                }
+                $retryArgs = $flags + @($plFlag, '--print-to-file', 'after_move:filepath', $session, '--progress', '--newline', '--progress-delta', '0.5', '-o', $outTpl)
+                $status = Invoke-YtDlpWithProgress -YtDlpBin $YTDLP_BIN -Arguments $retryArgs -Url $url -TotalHint $retryHint
+            }
         }
 
         Say ""; Say "  {y}⚙{/}  Limpiando nombres y etiquetas..."
@@ -1898,7 +2431,14 @@ function Invoke-DownloadMenu {
         }
 
         Say ""; Say "  {y}⚙{/}  Reparando metadatos..."
-        Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL -Session $session
+        $effectiveCover = $COVER_LOCAL
+        if ($KEEP_VIDEO_THUMBNAIL) {
+            # Conservar la miniatura incrustada por yt-dlp: no aplicar portada
+            # manual encima (la opcion solo tiene efecto si hay portada manual).
+            $effectiveCover = ''
+            if ($COVER_LOCAL) { Say "  {d}KEEP_VIDEO_THUMBNAIL=ON: se conserva la miniatura del video.{/}" }
+        }
+        Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $effectiveCover -Session $session
 
         # Verificar que no haya nombres rotos por argumentos vacíos de PowerShell 5.1
         $brokenFiles = @()
@@ -1949,12 +2489,34 @@ function Invoke-DownloadMenu {
                 Say "  {g}✔ No hay pistas nuevas.{/}"
             }
         }
-        Remove-Item -LiteralPath $session -Force -ErrorAction SilentlyContinue
+
+        # Normalizacion de volumen opcional (post-proceso, como en Linux).
+        if ($NORMALIZE_VOLUME) {
+            if ($PY_EXE) {
+                Say ""
+                Say "  {y}⚙{/} Normalizando volumen ($NORMALIZE_MODE)..."
+                $normRc = Invoke-PyCore @('normalize', $dest, '--mode', $NORMALIZE_MODE)
+                if ($normRc -ne 0) {
+                    Say "  {y}⚠ No se pudo normalizar el volumen (codigo $normRc).{/}"
+                    Write-AppLog 'WARN' "normalize fallo en $dest (rc=$normRc)"
+                }
+            } else {
+                Say "  {y}⚠ Normalizacion activada, pero Python no esta disponible.{/}"
+            }
+        }
+
+        } finally {
+            # Nunca dejar archivos temporales de sesion, aunque se cancele.
+            Remove-Item -LiteralPath $session -Force -ErrorAction SilentlyContinue
+        }
 
         Say ""
         if ($status -eq 0) { Say "{g}  ✔ Proceso finalizado correctamente.{/}" }
         else { Say "{y}  ⚠ Proceso terminado con avisos/errores parciales.{/}" }
         Say "  Archivos en: {c}$dest{/}"
+        $notifyBody = if ($status -eq 0) { "Descarga completada en $dest" } else { "Descarga finalizada con avisos/errores en $dest" }
+        if ($errCount -gt 0) { $notifyBody += " ($okCount OK, $errCount con error)" }
+        Send-FinishNotification -Title 'OtterSplash' -Message $notifyBody
         Say ""
         Say "  {c}1){/} Descargar mas"
         Say "  {c}2){/} Volver al menu principal"
@@ -2281,7 +2843,7 @@ function Show-ProxyMenu {
     Say "  Proxy usado por yt-dlp para todas las peticiones."
     Say "  Formatos: http:// · https:// · socks4:// · socks5://"
     Say ""
-    Say "  Actual: {b}$OTTERRIP_PROXY{/}"
+    Say "  Actual: {b}$(ConvertTo-MaskedProxy $OTTERRIP_PROXY){/}"
     $proxyInput = Ask "  URL del proxy (Enter=desactivar)"
     if (-not $proxyInput) {
         $script:OTTERRIP_PROXY = ''
@@ -2290,7 +2852,7 @@ function Show-ProxyMenu {
     } elseif ($proxyInput -match '^[a-zA-Z][a-zA-Z0-9+.-]*://[^ ]+$') {
         $script:OTTERRIP_PROXY = $proxyInput
         Save-Config
-        Say "  {g}✔ Proxy: $OTTERRIP_PROXY{/}"
+        Say "  {g}✔ Proxy: $(ConvertTo-MaskedProxy $OTTERRIP_PROXY){/}"
     } else {
         Say "  {r}Proxy invalido.{/}"
     }
@@ -2366,6 +2928,68 @@ function Show-OrganizeMenu {
 }
 
 # ─── Menu: Suscripciones ───────────────────────────────────────────────────
+function Set-WindowsSubscriptionTask {
+    param([switch]$Enable)
+    $taskName = 'OtterSplashSubscriptions'
+    $wrapper = Join-Path $STATE_DIR 'subscriptions-check.cmd'
+    try {
+        if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
+            Say "  {r}✘ Task Scheduler no disponible en este sistema.{/}"
+            Write-AppLog 'ERROR' 'Register-ScheduledTask no disponible'
+            return
+        }
+        if (-not $Enable) {
+            $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($existing) {
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+                Say "  {g}✔ Tarea programada eliminada.{/}"
+            } else {
+                Say "  {y}La tarea programada no existia.{/}"
+            }
+            if (Test-Path -LiteralPath $wrapper) { Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue }
+            return
+        }
+
+        if (-not $PY_EXE) {
+            Say "  {r}✘ Python no disponible; no se puede crear la tarea.{/}"
+            return
+        }
+        if (-not (Test-Path -LiteralPath $STATE_DIR)) {
+            New-Item -ItemType Directory -Path $STATE_DIR -Force | Out-Null
+        }
+        if (-not (Test-Path -LiteralPath $LOG_DIR)) {
+            New-Item -ItemType Directory -Path $LOG_DIR -Force | Out-Null
+        }
+        $pyArgsText = ''
+        if ($PY_ARGS.Count -gt 0) { $pyArgsText = ($PY_ARGS -join ' ') + ' ' }
+        $subLog = Join-Path $LOG_DIR 'subscriptions.log'
+        $lines = @(
+            '@echo off',
+            'chcp 65001 >nul',
+            "set `"OTTERRIP_STATE_DIR=$STATE_DIR`"",
+            "set `"OTTERRIP_DATA_DIR=$DATA_DIR`"",
+            "set `"OTTERRIP_CACHE_DIR=$CACHE_DIR`"",
+            "set `"OTTERRIP_DOWNLOAD_DIR=$DOWNLOADS_DIR`"",
+            "set `"PYTHONPATH=$LIB_DIR;%PYTHONPATH%`"",
+            'set "PYTHONUTF8=1"',
+            "`"$PY_EXE`" $pyArgsText-m otterrip_core subscriptions check --download >> `"$subLog`" 2>&1"
+        )
+        [IO.File]::WriteAllLines($wrapper, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+
+        $action = New-ScheduledTaskAction -Execute $wrapper -WorkingDirectory $SCRIPT_DIR
+        $trigger = New-ScheduledTaskTrigger -Daily -At ((Get-Date).Date.AddHours(3).AddMinutes(30))
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings `
+            -Description 'Comprueba suscripciones de OtterSplash (check --download)' -Force -ErrorAction Stop | Out-Null
+        Say "  {g}✔ Tarea programada '$taskName' creada (diaria, 03:30).{/}"
+        Say "  {d}Script: $wrapper{/}"
+        Say "  {d}Log:    $subLog{/}"
+    } catch {
+        Say "  {r}✘ No se pudo configurar la tarea programada: $_{/}"
+        Write-AppLog 'ERROR' "Fallo al configurar la tarea de suscripciones: $_"
+    }
+}
+
 function Show-SubscriptionsMenu {
     Clear-Host
     Say "{c}══ Suscripciones a playlists ══{/}`n"
@@ -2373,7 +2997,7 @@ function Show-SubscriptionsMenu {
     Say "  {c}2){/} Ver suscripciones"
     Say "  {c}3){/} Eliminar suscripcion"
     Say "  {c}4){/} Verificar suscripciones (check --download)"
-    Say "  {c}5){/} Configurar timer automatico"
+    Say "  {c}5){/} Configurar tarea programada (Windows Task Scheduler)"
     Say "  {c}0){/} Volver"
     Say ""
     $sop = Ask "  Opcion"
@@ -2393,9 +3017,9 @@ function Show-SubscriptionsMenu {
         }
         '4' { [void](Invoke-PyCore @('subscriptions','check','--download')); Pause-Menu }
         '5' {
-            $tEnable = Ask "  ¿Habilitar timer? (s/N)"
-            if ($tEnable -match '^[sS]') { [void](Invoke-PyCore @('subscriptions','timer','--enable')) }
-            else { [void](Invoke-PyCore @('subscriptions','timer','--disable')) }
+            $tEnable = Ask "  ¿Habilitar tarea programada? (s/N)"
+            if ($tEnable -match '^[sS]') { Set-WindowsSubscriptionTask -Enable }
+            else { Set-WindowsSubscriptionTask }
             Pause-Menu
         }
         '0' { return }
@@ -2450,6 +3074,67 @@ function Show-ResetDefaultsMenu {
         Say "  {y}Sin cambios.{/}"
     }
     Pause-Menu
+}
+
+# ─── Menu: Opciones avanzadas (nuevo, 22) ──────────────────────────────────
+function Show-AdvancedMenu {
+    while ($true) {
+        Clear-Host
+        Say "{c}══ Opciones avanzadas ══{/}`n"
+        $normTxt = if ($NORMALIZE_VOLUME) { '{g}ON{/}' } else { '{r}OFF{/}' }
+        $keepTxt = if ($KEEP_VIDEO_THUMBNAIL) { '{g}ON{/}' } else { '{r}OFF{/}' }
+        $notifyTxt = if ($OTTERRIP_NOTIFY) { '{g}ON{/}' } else { '{r}OFF{/}' }
+        Say "  {c}1){/} Normalizar volumen al terminar: $normTxt"
+        Say "  {c}2){/} Modo de normalizacion: {b}$NORMALIZE_MODE{/} (replaygain|loudnorm)"
+        Say "  {c}3){/} Conservar miniatura del video (no sustituirla): $keepTxt"
+        Say "  {c}4){/} Reintentos de pistas fallidas: {b}$MAX_RETRY_PASSES{/} (0-10)"
+        Say "  {c}5){/} Notificacion al terminar: $notifyTxt"
+        Say "  {c}0){/} Volver"
+        Say ""
+        $aop = Ask "  Opcion"
+        switch ($aop) {
+            '1' {
+                $script:NORMALIZE_VOLUME = -not $NORMALIZE_VOLUME
+                Save-Config
+                if ($NORMALIZE_VOLUME) { Say "  {g}Normalizacion ACTIVADA ($NORMALIZE_MODE).{/}" }
+                else { Say "  {y}Normalizacion DESACTIVADA.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '2' {
+                if ($NORMALIZE_MODE -eq 'replaygain') { $script:NORMALIZE_MODE = 'loudnorm' }
+                else { $script:NORMALIZE_MODE = 'replaygain' }
+                Save-Config
+                Say "  {g}Modo de normalizacion: $NORMALIZE_MODE{/}"
+                Start-Sleep -Seconds 1
+            }
+            '3' {
+                $script:KEEP_VIDEO_THUMBNAIL = -not $KEEP_VIDEO_THUMBNAIL
+                Save-Config
+                if ($KEEP_VIDEO_THUMBNAIL) { Say "  {g}Se conservara la miniatura del video.{/}" }
+                else { Say "  {y}La portada manual podra sustituir la miniatura.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '4' {
+                $retryInput = Ask "  Reintentos (0-10, Enter=$MAX_RETRY_PASSES)"
+                if (-not $retryInput) { Say "  {g}Sin cambios.{/}" }
+                elseif ($retryInput -match '^([0-9]|10)$') {
+                    $script:MAX_RETRY_PASSES = [int]$retryInput
+                    Save-Config
+                    Say "  {g}Reintentos: $MAX_RETRY_PASSES{/}"
+                } else { Say "  {r}Invalido. Elija entre 0 y 10.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '5' {
+                $script:OTTERRIP_NOTIFY = -not $OTTERRIP_NOTIFY
+                Save-Config
+                if ($OTTERRIP_NOTIFY) { Say "  {g}Notificaciones ACTIVADAS.{/}" }
+                else { Say "  {y}Notificaciones DESACTIVADAS.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '0' { return }
+            default { Say "  {r}Opcion invalida.{/}"; Start-Sleep -Seconds 1 }
+        }
+    }
 }
 
 # ─── Helper pausa ──────────────────────────────────────────────────────────
@@ -2527,6 +3212,13 @@ function Show-Diagnostico {
     $ytOK = Test-Cmd yt-dlp
     if ($ytOK) { $ytTxt = "{g}" + (& yt-dlp --version 2>$null) + "{/}" } else { $ytTxt = "{r}No encontrado{/}" }
     Say "  {b}yt-dlp:{/} $ytTxt"
+    if ($ytOK) {
+        [void](Initialize-JsRuntime -NoInstall)
+        $jsTxt = if ($JS_RUNTIME_NAME) { $JS_RUNTIME_NAME } else { '{r}no encontrado{/}' }
+        if ($JS_RUNTIME_ARGS.Count -gt 0) { $jsTxt += ' (--js-runtimes)' }
+        elseif ($JS_RUNTIME_NAME -eq 'deno') { $jsTxt += ' (por defecto)' }
+        Say "  {b}Runtime JS:{/} $jsTxt"
+    }
     $confFile = Join-Path $SCRIPT_DIR 'otter.conf'
     if (Test-Path -LiteralPath $confFile) {
         Say "  {b}Config yt-dlp:{/} {g}$confFile{/}"
@@ -2586,23 +3278,27 @@ function Show-Diagnostico {
 }
 
 # Ejecutar con manejo global de errores
-try {
-    Main
-} catch {
-    $errMsg = $_.Exception.Message
-    $errDetails = ""
-    if ($_.InvocationInfo) {
-        $errDetails = "Linea $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line)"
-        if ($_.InvocationInfo.PositionMessage) {
-            $errDetails += "`n$($_.InvocationInfo.PositionMessage)"
+# El guard permite dot-sourcear el script para probar sus funciones sin
+# arrancar Main. Sin OTTERSPLASH_NO_MAIN=1 el comportamiento es identico.
+if ($env:OTTERSPLASH_NO_MAIN -ne '1') {
+    try {
+        Main
+    } catch {
+        $errMsg = $_.Exception.Message
+        $errDetails = ""
+        if ($_.InvocationInfo) {
+            $errDetails = "Linea $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line)"
+            if ($_.InvocationInfo.PositionMessage) {
+                $errDetails += "`n$($_.InvocationInfo.PositionMessage)"
+            }
         }
+        Write-AppLog 'ERROR' "Excepcion no controlada: $errMsg"
+        Write-AppLog 'ERROR' $errDetails
+        Show-FatalError -Message $errMsg -Details $errDetails
+        # Forzar espera adicional para que el usuario pueda leer el error
+        try { $null = Read-Host "Presione Enter para cerrar..." } catch { Start-Sleep -Seconds 10 }
+        exit 1
+    } finally {
+        Cleanup
     }
-    Write-AppLog 'ERROR' "Excepcion no controlada: $errMsg"
-    Write-AppLog 'ERROR' $errDetails
-    Show-FatalError -Message $errMsg -Details $errDetails
-    # Forzar espera adicional para que el usuario pueda leer el error
-    try { $null = Read-Host "Presione Enter para cerrar..." } catch { Start-Sleep -Seconds 10 }
-    exit 1
-} finally {
-    Cleanup
 }

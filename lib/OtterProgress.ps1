@@ -311,6 +311,17 @@ function Invoke-YtDlpWithProgress {
         }
         $rc = Get-ProcessExitCode -Process $proc
     } finally {
+        # Si el usuario pulso Ctrl+C, el proceso puede seguir vivo; matarlo
+        # con el mismo patron que el modo paralelo.
+        try {
+            if ($proc -and -not $proc.HasExited) {
+                & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
+            }
+        } catch {
+            if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) {
+                Write-AppLog 'WARN' "No se pudo terminar yt-dlp (PID $($proc.Id)): $_"
+            }
+        }
         Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
     }
 

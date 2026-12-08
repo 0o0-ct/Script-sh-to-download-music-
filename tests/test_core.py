@@ -461,6 +461,51 @@ class TestLyricsEmbedding(unittest.TestCase):
         self.assertEqual(audio.tags["\xa9lyr"], ["First line\nSecond line"])
         self.assertNotIn(ITUNES_SYNCED_ATOM, audio.tags)
 
+    def test_ogg_embeds_synced_lyrics(self):
+        # Opus/OGG usan comentarios Vorbis (dict-like), no ID3/MP4.
+        class FakeOgg(dict):
+            saved = False
+
+            def save(self):
+                FakeOgg.saved = True
+
+        audio = FakeOgg()
+        lyrics = LyricsResult(
+            provider="test",
+            sync_level=SyncLevel.LINES,
+            plain_text="First line",
+            timed_entries=[(1.234, "First line")],
+        )
+
+        self.assertTrue(_embed_lyrics(audio, lyrics))
+        self.assertTrue(FakeOgg.saved)
+        self.assertIn("[00:01.23] First line", audio["LYRICS"])
+        self.assertIn("[00:01.23]", audio["SYNCEDLYRICS"][0])
+
+    def test_wav_embeds_lyrics_in_id3_chunk(self):
+        # WAV guarda las letras en su chunk ID3 normal.
+        class WAVE:
+            saved = False
+
+            def __init__(self):
+                self.tags = ID3()
+
+            def save(self):
+                WAVE.saved = True
+
+        audio = WAVE()
+        lyrics = LyricsResult(
+            provider="test",
+            sync_level=SyncLevel.LINES,
+            plain_text="First line",
+            timed_entries=[(1.234, "First line")],
+        )
+
+        self.assertTrue(_embed_lyrics(audio, lyrics))
+        self.assertTrue(WAVE.saved)
+        self.assertEqual(len(audio.tags.getall("SYLT")), 1)
+        self.assertEqual(len(audio.tags.getall("USLT")), 1)
+
     def test_has_lyrics_detects_synced_only_tags(self):
         flac = FLAC.__new__(FLAC)
         flac.tags = VCommentDict()

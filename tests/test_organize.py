@@ -57,8 +57,9 @@ class TestFormatTrackNumber:
 
 class TestReadTags:
     def test_nonexistent_file(self):
-        tags = _read_tags(Path("/nonexistent/file.mp3"))
-        assert tags["file"] == "/nonexistent/file.mp3"
+        path = Path("/nonexistent/file.mp3")
+        tags = _read_tags(path)
+        assert tags["file"] == str(path)
         assert tags["name"] == "file.mp3"
         assert tags["stem"] == "file"
         assert tags["ext"] == ".mp3"

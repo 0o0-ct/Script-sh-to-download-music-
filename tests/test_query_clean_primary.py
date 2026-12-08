@@ -12,6 +12,7 @@ import pytest
 from otterrip_core.query_clean import (
     build_query_terms,
     clean_artist,
+    clean_artist_keep_collabs,
     clean_title,
     primary_artist,
 )
@@ -103,3 +104,26 @@ class TestBuildQueryTermsOnlyPrimaryAndTitle:
         terms = build_query_terms("Song - Artist1", "Artist1, Artist2")
         assert terms["title"] == "Song"
         assert terms["artist"] == "Artist1"
+
+
+class TestCleanArtistKeepCollabs:
+    @pytest.mark.parametrize(
+        "artist,expected",
+        [
+            ("A - Topic", "A"),
+            ("ArtistVEVO", "Artist"),
+            ("A, B, A", "A, B"),
+            ("A & B", "A, B"),
+            ("A x B", "A, B"),
+            ("X Ambassadors", "X Ambassadors"),
+            ("", ""),
+        ],
+    )
+    def test_keep_collabs(self, artist, expected):
+        assert clean_artist_keep_collabs(artist) == expected
+
+    def test_more_noise_tags_are_removed(self):
+        assert clean_title("Song [Color Coded Lyrics]") == "Song"
+        assert clean_title("Song (1080p)") == "Song"
+        assert clean_title("Song [Letra Oficial]") == "Song"
+        assert clean_title("Song (Sub Español)") == "Song"

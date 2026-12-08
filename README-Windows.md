@@ -34,10 +34,13 @@ OtterSplash.bat --diagnostico
 | **Descarga de audio** | YouTube, YouTube Music, playlists, álbumes |
 | **Formatos** | MP3, M4A (AAC), FLAC, Opus, WAV, Original |
 | **Calidades** | 320k, 256k, 160k, Lossless (16/44.1, 24/96) |
+| **Barra de progreso** | Fija, con % de la canción en curso y avance global de la playlist/álbum |
 | **Paralelismo** | 1-32 workers concurrentes para playlists/álbumes |
-| **Letras** | LRCLIB + Multi-Web (Musixmatch, NetEase, Megalobiz, Genius) |
-| **Auto-alineación** | Sincroniza letras con el audio usando librosa |
-| **Metadatos** | Reparación automática (MusicBrainz, portada, artista/título) |
+| **Limpieza de nombres** | `Artista feat. Colaborador - Canción` (quita `[Official Video]`, `(HD)`, IDs…) |
+| **Letras** | Todas las plataformas: LRCLIB + Musixmatch + NetEase + Megalobiz + Genius |
+| **2ª pasada de letras** | Reintenta automáticamente las pistas que quedaron sin letra |
+| **Auto-alineación** | Ajusta las letras sincronizadas al audio usando librosa |
+| **Metadatos** | Reparación automática (portada, artista/título, colaboradores) |
 | **Portadas** | Automáticas (thumbnail) o manuales (JPG/PNG) |
 | **Configuración** | Persistente en `%APPDATA%\OtterSplash\config.json` |
 | **Cola de descargas** | Añadir, listar, cancelar y procesar URLs en cola |
@@ -83,10 +86,21 @@ scoop install ffmpeg yt-dlp python
 choco install ffmpeg yt-dlp python
 ```
 
-Cuando Python está disponible, OtterSplash crea un entorno virtual privado en
-`%LOCALAPPDATA%\OtterSplash\venv` e instala allí `requirements.txt`. La primera
-instalación puede tardar unos minutos. Los errores de los instaladores y de
-`pip` se muestran en la consola; no cierres la ventana hasta leerlos.
+Además, OtterSplash funciona de forma autónoma en cada arranque:
+
+- Instala **ffmpeg** y **yt-dlp** con winget/scoop/choco si están disponibles y,
+  si no, los descarga directamente (ffmpeg desde gyan.dev; yt-dlp desde GitHub).
+- Instala **Python** automáticamente con winget si no lo encuentra.
+- Crea un entorno virtual privado en `%LOCALAPPDATA%\OtterSplash\venv` e instala
+  allí `requirements.txt` (con reintento sin caché si falla). La primera
+  instalación puede tardar unos minutos.
+- Intenta instalar **librosa** (opcional, para auto-alineción de letras); si
+  falla, el programa sigue funcionando y se reintenta más adelante.
+- Si falta `lib\otterrip_core`, lo **restaura** desde el paquete
+  `otterrip-backend-*.tar.gz` incluido en la carpeta del proyecto.
+
+Los errores de los instaladores y de `pip` se muestran en la consola; no
+cierres la ventana hasta leerlos.
 
 ## 📁 Estructura de directorios
 
@@ -95,6 +109,15 @@ instalación puede tardar unos minutos. Los errores de los instaladores y de
 %LOCALAPPDATA%\OtterSplash\     # Datos, caché, estado, venv Python
 %LOCALAPPDATA%\OtterSplash\logs # Logs de diagnóstico
 %USERPROFILE%\Music\OtterSplash\ # Carpeta de descargas por defecto
+```
+
+Archivos clave del lanzador:
+
+```
+OtterSplash.bat / OtterSplash.ps1   # interfaz de Windows
+otter.conf                          # reglas de limpieza de títulos para yt-dlp
+lib/OtterProgress.ps1               # barra de progreso fija de las descargas
+lib/otterrip_core/                  # backend Python (descarga, letras, nombres, tags)
 ```
 
 ## ⌨️ Menú principal
@@ -141,8 +164,38 @@ instalación puede tardar unos minutos. Los errores de los instaladores y de
 1. **Ejecuta** `OtterSplash.bat` (doble clic)
 2. **Opción 1** → Pega la URL de YouTube/YouTube Music
 3. **Elige carpeta** → Se abre el selector de carpetas de Windows
-4. **Espera** → Descarga paralela con barra de progreso
-5. **Listo** → Metadatos reparados + letras incrustadas automáticamente
+4. **Espera** → Barra fija de progreso (canción en curso + total de la playlist/álbum)
+5. **Limpieza automática** → Los archivos quedan como `Artista feat. Colaborador - Canción`
+6. **Letras** → Se buscan letras sincronizadas con solo el artista principal y el
+   nombre de la canción, se incrustan y al final hay una **segunda pasada**
+   para las que no se encontraron
+
+## 🔤 Limpieza de nombres
+
+Después de descargar, cada archivo se renombra usando sus etiquetas:
+
+```
+Entrada:  JAWED - Me at the zoo (Official Video) [HD] [jNQXAC9IVRw].mp3
+Salida:   jawed - Me at the zoo.mp3
+```
+
+- Se eliminan etiquetas de YouTube: `[Official Music Video]`, `(Lyrics)`,
+  `[HD]`, `(4K)`, `(Audio Oficial)`, IDs de vídeo, `- Topic`, `VEVO`, etc.
+- Se conserva el artista y sus colaboradores (`A feat. B`, `A, B`).
+- Los `.lrc`, portadas y subtítulos acompañan al audio renombrado.
+- Las etiquetas internas también se corrigen.
+
+## 🎤 Búsqueda de letras
+
+1. Se consulta **LRCLIB primero** y luego **todas las plataformas**
+   disponibles vía `syncedlyrics` (Musixmatch, NetEase, Megalobiz, Genius).
+2. La consulta usa **solo el artista principal + el nombre de la canción**
+   (sin colaboradores ni ruido de YouTube), lo que mejora la coincidencia.
+3. Se prefiere **letra sincronizada** (LRC) y, si `librosa` está instalado,
+   se auto-alinea con el audio real.
+4. Si no hay letra sincronizada, la segunda pasada acepta texto plano.
+5. La letra se incrusta en el audio (ID3/FLAC/M4A/Opus/WAV) y se escribe un
+   `.lrc` de acompañamiento.
 
 ## ⚙️ Configuración avanzada (Opción 7 - Letras)
 
@@ -206,6 +259,21 @@ OtterSplash.bat
 :: Modo diagnostico
 OtterSplash.bat --diagnostico
 ```
+
+## 🧪 Pruebas
+
+```powershell
+# Suite del backend Python (con las dependencias de requirements.txt)
+$env:PYTHONPATH = 'lib'
+python -m pytest tests -q
+
+# Barra de progreso de Windows (PowerShell puro)
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_otter_progress.ps1
+```
+
+En Windows, algunas pruebas heredadas de la versión Linux (bash, uv, rutas
+POSIX) se omiten o fallan por el sistema operativo; las del backend, limpieza
+de nombres, letras y barra de progreso se ejecutan normalmente.
 
 ## 📝 Licencia
 

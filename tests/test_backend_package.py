@@ -79,6 +79,7 @@ class TestBackendPackage(unittest.TestCase):
             }
             self.assertEqual(manifest, python_modules)
 
+    @unittest.skipUnless(shutil.which("bash"), "bash requerido")
     def test_script_only_bootstrap_verifies_then_reuses_backend_offline(self):
         package = self._get_package()
         if package is None:
@@ -143,6 +144,7 @@ backend_is_valid "$APP_INSTALL_DIR"
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which("bash"), "bash requerido")
     def test_compatible_local_backend_is_used_without_download(self):
         package = self._get_package()
         if package is None:
@@ -187,6 +189,7 @@ ensure_backend
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which("bash"), "bash requerido")
     def test_interrupted_install_recovers_previous_backend(self):
         package = self._get_package()
         if package is None:

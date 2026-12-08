@@ -76,6 +76,45 @@ if (-not (Test-Path -LiteralPath $script:OTTER_CONF -PathType Leaf)) {
     exit 1
 }
 
+# ─── Libreria dedicada de progreso (barra fija de descargas) ───────────────
+$script:PROGRESS_LIB = Join-Path $SCRIPT_DIR 'lib\OtterProgress.ps1'
+if (Test-Path -LiteralPath $script:PROGRESS_LIB -PathType Leaf) {
+    . $script:PROGRESS_LIB
+} else {
+    # Sin la libreria el programa sigue funcionando, solo que sin barra.
+    $script:DLState = @{ Active = @{} }
+    function Initialize-DownloadBar { param([int]$Total = 0, [string]$Label = '') }
+    function Update-DownloadBar {
+        param([int]$Done = -1, [int]$Total = -1, [int]$Ok = -1, [int]$Err = -1, [int]$Skip = -1,
+              [int]$Pct = -1, [string]$Speed = '', [string]$Eta = '', [string]$Stage = '')
+    }
+    function Draw-DownloadBar { param([switch]$Force) }
+    function Write-BarMessage {
+        param([string]$Text = '', [string]$Color = '')
+        if ($Color) { Write-Host $Text -ForegroundColor $Color } else { Write-Host $Text }
+    }
+    function Complete-DownloadBar {}
+    function Update-AggregateProgress { param([switch]$Parallel) }
+    function Update-DownloadBarFromLine { param([string]$Line, [int]$Index = 0, [switch]$Sequential) }
+    function Get-ProgressPercentFromText { param([string]$Text) return -1 }
+    function Get-SpeedEtaFromText { param([string]$Text) return @{ Speed = ''; Eta = '' } }
+    function Get-FileTailText { param([string]$Path, [int]$MaxBytes = 4096) return '' }
+    function Get-ProcessExitCode { param($Process) return 0 }
+    function Invoke-YtDlpWithProgress {
+        param([string]$YtDlpBin, [string[]]$Arguments = @(), [string]$Url = '', [int]$TotalHint = 1)
+        & $YtDlpBin @Arguments $Url
+        return $LASTEXITCODE
+    }
+}
+
+# ─── Directorios de estado para el backend Python ─────────────────────────
+# Sin estas variables, los comandos state-db/queue/lyrics-cache del backend
+# fallaban con "OTTERRIP_STATE_DIR not set".
+$env:OTTERRIP_STATE_DIR = $STATE_DIR
+$env:OTTERRIP_DATA_DIR = $DATA_DIR
+$env:OTTERRIP_CACHE_DIR = $CACHE_DIR
+$env:OTTERRIP_DOWNLOAD_DIR = $DOWNLOADS_DIR
+
 # ─── Estado global (espejo del script Linux) ───────────────────────────────
 $script:AFMT = 'mp3'
 $script:AQ = '320K'
@@ -90,7 +129,7 @@ $script:FETCH_LYRICS = $true
 $script:LYRICS_MODE = 'embed'
 $script:LRCLIB_HOST = 'https://lrclib.net'
 $script:LYRICS_LANG = ''
-$script:LYRICS_PROVIDERS = 'lrclib,multiweb'
+$script:LYRICS_PROVIDERS = 'all'
 $script:LYRICS_PREFER_SYNCED = $true
 $script:LYRICS_AUTO_ALIGN = $true
 $script:LYRICS_UPGRADE_PLAIN = $false
@@ -439,7 +478,7 @@ function Install-Tool {
     param([string]$Cmd, [string]$WingetId, [string]$ScoopName, [string]$ChocoName)
     if ($WingetId -and (Test-Cmd winget)) {
         Say "  {y}⚙{/} Instalando $Cmd via winget..."
-        & winget install -e --id $WingetId --accept-source-agreements --accept-package-agreements 2>$null
+        & winget install -e --id $WingetId --accept-source-agreements --accept-package-agreements 2>$null | Out-Host
         if ($LASTEXITCODE -eq 0) {
             Update-SessionPath
             if (Test-Cmd $Cmd) { return $true }
@@ -447,7 +486,7 @@ function Install-Tool {
     }
     if ($ScoopName -and (Test-Cmd scoop)) {
         Say "  {y}⚙{/} Instalando $Cmd via scoop..."
-        & scoop install $ScoopName 2>$null
+        & scoop install $ScoopName 2>$null | Out-Host
         if ($LASTEXITCODE -eq 0) {
             Update-SessionPath
             if (Test-Cmd $Cmd) { return $true }
@@ -455,13 +494,41 @@ function Install-Tool {
     }
     if ($ChocoName -and (Test-Cmd choco)) {
         Say "  {y}⚙{/} Instalando $Cmd via chocolatey..."
-        & choco install $Cmd -y 2>$null
+        & choco install $Cmd -y 2>$null | Out-Host
         if ($LASTEXITCODE -eq 0) {
             Update-SessionPath
             if (Test-Cmd $Cmd) { return $true }
         }
     }
     return $false
+}
+
+function Install-FfmpegDirect {
+    # Ultimo recurso sin gestores de paquetes: descargar el build de gyan.dev
+    # y dejar ffmpeg.exe/ffprobe.exe en bin\ (que ya esta en el PATH de la app).
+    $zipUrl = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+    $zip = Join-Path $env:TEMP ('ffmpeg_' + [guid]::NewGuid().ToString('N') + '.zip')
+    $extract = Join-Path $env:TEMP ('ffmpeg_' + [guid]::NewGuid().ToString('N'))
+    try {
+        Say "  {y}⚙{/} Descargando ffmpeg directamente (puede tardar un poco)..."
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri $zipUrl -OutFile $zip -ErrorAction Stop
+        Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force -ErrorAction Stop
+        $exe = Get-ChildItem -Path $extract -Recurse -Filter 'ffmpeg.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $exe) { return $false }
+        if (-not (Test-Path -LiteralPath $BIN_DIR)) { New-Item -ItemType Directory -Path $BIN_DIR -Force | Out-Null }
+        Copy-Item -LiteralPath $exe.FullName -Destination $BIN_DIR -Force
+        $probe = Join-Path $exe.DirectoryName 'ffprobe.exe'
+        if (Test-Path -LiteralPath $probe) { Copy-Item -LiteralPath $probe -Destination $BIN_DIR -Force }
+        Update-SessionPath
+        return (Test-Cmd ffmpeg)
+    } catch {
+        Say "  {r}✘ Error al descargar ffmpeg: $_{/}"
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Install-Ffmpeg {
@@ -473,6 +540,10 @@ function Install-Ffmpeg {
     Say "  {y}⚙{/} Instalando ffmpeg..."
     if (Install-Tool -Cmd 'ffmpeg' -WingetId 'Gyan.FFmpeg' -ScoopName 'ffmpeg' -ChocoName 'ffmpeg') {
         Say "  {g}✔{/} ffmpeg instalado"
+        return $true
+    }
+    if (Install-FfmpegDirect) {
+        Say "  {g}✔{/} ffmpeg instalado en $BIN_DIR"
         return $true
     }
     Say "  {r}✘ No se pudo instalar ffmpeg. Instalelo manualmente: winget install Gyan.FFmpeg{/}"
@@ -497,7 +568,11 @@ function Install-YtDlp {
     try {
         if (-not (Test-Path $BIN_DIR)) { New-Item -ItemType Directory -Path $BIN_DIR -Force | Out-Null }
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $BIN_DIR 'yt-dlp.exe') -ErrorAction Stop
+        $ytdlpExe = Join-Path $BIN_DIR 'yt-dlp.exe'
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $ytdlpExe -ErrorAction Stop
+        if ((Get-Item -LiteralPath $ytdlpExe).Length -lt 1MB) {
+            throw 'la descarga de yt-dlp quedo incompleta'
+        }
         Update-SessionPath
         if (Test-Cmd yt-dlp) {
             Say "  {g}✔{/} yt-dlp instalado"
@@ -511,7 +586,22 @@ function Install-YtDlp {
 }
 
 function Find-Python {
-    foreach ($cand in @('py -3', 'python', 'python3')) {
+    # Launchers en PATH + instalaciones tipicas que aun no estan en PATH
+    # (recien instaladas o instaladas "solo para mi").
+    $candidates = @('py -3', 'python', 'python3')
+    foreach ($pattern in @(
+            "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe",
+            "$env:ProgramFiles\Python3*\python.exe",
+            "C:\Python3*\python.exe"
+        )) {
+        try {
+            Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                ForEach-Object { $candidates += $_.FullName }
+        } catch {}
+    }
+
+    foreach ($cand in $candidates) {
         $parts = $cand -split ' '
         $exe = $parts[0]
         $extra = @($parts | Select-Object -Skip 1)
@@ -549,11 +639,16 @@ function Create-Venv {
         return $true
     }
     if (Test-Path -LiteralPath $VENV_DIR) {
-        Say "  {r}✘ El entorno Python existe, pero esta incompleto: $VENV_DIR{/}"
-        return $false
+        Say "  {y}⚠{/} El entorno Python esta incompleto; se recreara: $VENV_DIR"
+        try {
+            Remove-Item -LiteralPath $VENV_DIR -Recurse -Force -ErrorAction Stop
+        } catch {
+            Say "  {r}✘ No se pudo eliminar el entorno roto: $_{/}"
+            return $false
+        }
     }
     Say "  {y}⚙{/} Creando entorno virtual en $VENV_DIR..."
-    & $PY_EXE @PY_ARGS -m venv $VENV_DIR
+    & $PY_EXE @PY_ARGS -m venv $VENV_DIR | Out-Host
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
         Say "  {r}✘ Fallo la creacion del entorno virtual.{/}"
         return $false
@@ -563,18 +658,113 @@ function Create-Venv {
     return $true
 }
 
+function Get-RequirementsFile {
+    # Si falta requirements.txt se usa una lista minima equivalente para que
+    # el programa siga siendo autonomo.
+    if (Test-Path -LiteralPath $REQUIREMENTS_FILE) { return $REQUIREMENTS_FILE }
+    $fallback = Join-Path $env:TEMP 'ottersplash_requirements.txt'
+    @(
+        'mutagen>=1.47.0',
+        'requests>=2.31.0',
+        'aiohttp>=3.9.0',
+        'syncedlyrics>=1.0.1,<2',
+        'rapidfuzz>=3.0.0',
+        'yt-dlp',
+        'typer>=0.9.0',
+        'rich>=13.0.0'
+    ) | Set-Content -LiteralPath $fallback -Encoding ASCII
+    Say "  {y}⚠{/} requirements.txt no encontrado; se usa la lista interna."
+    return $fallback
+}
+
 function Install-PythonDeps {
     if (-not $PY_EXE) { return $false }
+    $reqFile = Get-RequirementsFile
+    Say "  {y}⚙{/} Preparando pip..."
+    & $PY_EXE @PY_ARGS -m ensurepip --upgrade 2>$null | Out-Null
+    & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check --upgrade pip setuptools wheel 2>$null | Out-Null
     Say "  {y}⚙{/} Instalando dependencias Python..."
-    $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--upgrade', '-r', $REQUIREMENTS_FILE)
+    $pipArgs = @('-m', 'pip', 'install', '--disable-pip-version-check', '--upgrade', '--retries', '3', '--timeout', '60', '-r', $reqFile)
     if ($PY_EXE -notlike '*\venv\Scripts\python.exe') { $pipArgs += '--user' }
-    & $PY_EXE @PY_ARGS @pipArgs
+    & $PY_EXE @PY_ARGS @pipArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Say "  {y}⟳{/} Reintentando sin cache..."
+        & $PY_EXE @PY_ARGS @pipArgs --no-cache-dir | Out-Host
+    }
     if ($LASTEXITCODE -ne 0) {
         Say "  {r}✘ Fallo la instalacion de dependencias Python.{/}"
         return $false
     }
     Say "  {g}✔{/} Dependencias Python instaladas"
     return $true
+}
+
+function Install-AlignmentDeps {
+    # librosa es opcional (auto-alineacion de letras). Se intenta instalar
+    # automaticamente, pero un fallo no rompe nada.
+    param([switch]$Force)
+    if (-not $PY_EXE) { return $false }
+    if (Test-PyImport 'import librosa') { return $true }
+
+    $marker = Join-Path $STATE_DIR 'librosa_install_failed.txt'
+    if (-not $Force -and (Test-Path -LiteralPath $marker)) {
+        try {
+            $ageDays = ((Get-Date) - (Get-Item -LiteralPath $marker).LastWriteTime).TotalDays
+            if ($ageDays -lt 7) { return $false }
+        } catch {}
+    }
+
+    Say "  {y}⚙{/} Instalando soporte de alineacion (librosa)..."
+    $alignReq = Join-Path $SCRIPT_DIR 'requirements-align.txt'
+    try {
+        if (Test-Path -LiteralPath $alignReq) {
+            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check -q -r $alignReq 2>$null | Out-Null
+        } else {
+            & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check -q librosa 2>$null | Out-Null
+        }
+    } catch {}
+    if (Test-PyImport 'import librosa') {
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        Say "  {g}✔{/} librosa disponible (auto-alineacion de letras)"
+        return $true
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $STATE_DIR)) { New-Item -ItemType Directory -Path $STATE_DIR -Force | Out-Null }
+        (Get-Date).ToString('o') | Set-Content -LiteralPath $marker -Encoding ASCII
+    } catch {}
+    Say "  {y}⚠{/} librosa no se pudo instalar; la auto-alineacion queda desactivada (opcion 8 del menu de letras para reintentar)."
+    return $false
+}
+
+function Ensure-Backend {
+    # Si falta lib\otterrip_core, intentar restaurarlo desde el paquete
+    # otterrip-backend-*.tar.gz que viaja junto al lanzador.
+    $coreEntry = Join-Path $LIB_DIR 'otterrip_core\__main__.py'
+    if (Test-Path -LiteralPath $coreEntry) { return $true }
+
+    $archive = Get-ChildItem -LiteralPath $SCRIPT_DIR -Filter 'otterrip-backend-*.tar.gz' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $archive) { return $false }
+    if (-not (Test-Cmd tar)) {
+        Say "  {y}⚠{/} Backend ausente y 'tar' no disponible para restaurarlo."
+        return $false
+    }
+
+    Say "  {y}⚙{/} Restaurando backend Python desde $($archive.Name)..."
+    $tmp = Join-Path $env:TEMP ('otter_backend_' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        & tar -xzf $archive.FullName -C $tmp 2>$null | Out-Null
+        $found = Get-ChildItem -Path $tmp -Recurse -Directory -Filter 'otterrip_core' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $found) { return $false }
+        if (-not (Test-Path -LiteralPath $LIB_DIR)) { New-Item -ItemType Directory -Path $LIB_DIR -Force | Out-Null }
+        Copy-Item -LiteralPath $found.FullName -Destination $LIB_DIR -Recurse -Force
+        return (Test-Path -LiteralPath $coreEntry)
+    } catch {
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Install-Deps {
@@ -593,17 +783,17 @@ function Install-Deps {
     }
     $script:YTDLP_BIN = (Get-Command yt-dlp -CommandType Application -ErrorAction SilentlyContinue).Source
 
-    # Python + mutagen
+    # Python + mutagen (se instala solo si falta: el programa es autonomo)
     if (-not (Find-Python)) {
-        Say "  {y}⚠{/} Python no encontrado (necesario para reparar metadatos, portada y letras)."
+        Say "  {y}⚠{/} Python no encontrado (necesario para metadatos, portada y letras)."
         if (Test-Cmd winget) {
-            $r = Ask "  ¿Instalar Python con winget? [s/N]"
-            if ($r -match '^[sSyY]') {
-                Say "  {y}⚙{/} Instalando Python..."
-                & winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements 2>$null
-                Update-SessionPath
-                [void](Find-Python)
-            }
+            Say "  {y}⚙{/} Instalando Python automaticamente con winget..."
+            & winget install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements 2>$null | Out-Host
+            Update-SessionPath
+            [void](Find-Python)
+        }
+        if (-not $PY_EXE) {
+            Say "  {y}⚠{/} No se pudo instalar Python. Instalelo manualmente: winget install Python.Python.3.12"
         }
     }
 
@@ -613,7 +803,10 @@ function Install-Deps {
     $script:HAS_LIBROSA = $false
     if ($PY_EXE) {
         $requiredImports = 'import mutagen, requests, aiohttp, syncedlyrics, rapidfuzz, yt_dlp, typer, rich'
-        if ((Create-Venv) -and ((Test-PyImport $requiredImports) -or (Install-PythonDeps))) {
+        if (-not (Create-Venv)) {
+            Say "  {y}⚠{/} No se pudo crear el venv; se intentara con el Python del sistema (--user)."
+        }
+        if ((Test-PyImport $requiredImports) -or (Install-PythonDeps)) {
             $script:HAS_MUTAGEN = Test-Mutagen
             $script:HAS_LYRICS = $HAS_MUTAGEN -and (Test-PyImport 'import requests')
             $script:HAS_SYNCED = $HAS_LYRICS -and (Test-PyImport 'import syncedlyrics')
@@ -622,7 +815,12 @@ function Install-Deps {
             if ($HAS_LYRICS) { Say "  {g}✔{/} Letras LRCLIB: requests disponible" }
             else { Say "  {y}⚠{/} Letras no disponibles: faltan mutagen o requests.{/}" }
             if ($HAS_SYNCED) { Say "  {g}✔{/} syncedlyrics (Multi-Web)" }
-            if ($HAS_LIBROSA) { Say "  {g}✔{/} librosa (auto-alineacion de letras)" }
+            if ($HAS_LIBROSA) {
+                Say "  {g}✔{/} librosa (auto-alineacion de letras)"
+            } elseif ($HAS_LYRICS) {
+                # Opcional: se instala sola una vez; si falla se reintenta en 7 dias.
+                $script:HAS_LIBROSA = Install-AlignmentDeps
+            }
         } else {
             Say "  {y}⚠{/} Funciones Python desactivadas; las descargas con yt-dlp seguiran disponibles.{/}"
             $script:PY_EXE = $null
@@ -638,26 +836,42 @@ function Install-Deps {
 
 # ─── py_core wrapper ───────────────────────────────────────────────────────
 function Invoke-PyCore {
-    param([string[]]$Args)
+    # OJO: el parámetro NO puede llamarse $Args: choca con la variable
+    # automática de PowerShell y la splatación @Args termina usando la
+    # automática (vacía) en lugar de los argumentos recibidos.
+    param([string[]]$PyArgs)
     if (-not $PY_EXE) { return 1 }
     $env:PYTHONPATH = "$LIB_DIR;$($env:PYTHONPATH)"
     $env:PYTHONDONTWRITEBYTECODE = '1'
+    # En PowerShell 5.1, la salida de stderr de un ejecutable nativo genera
+    # ErrorRecords: con ErrorActionPreference=Stop eso abortaba el comando
+    # (y activaba el fallback) aunque Python solo estuviera avisando.
+    $prevEap = $ErrorActionPreference
     try {
-        & $PY_EXE @PY_ARGS -m otterrip_core @Args
+        $ErrorActionPreference = 'Continue'
+        # Out-Host: la salida de Python debe verse en consola, no formar parte
+        # del valor devuelto (antes el stdout se mezclaba con el código de
+        # salida y las llamadas se interpretaban como fallidas).
+        & $PY_EXE @PY_ARGS -m otterrip_core @PyArgs | Out-Host
         return $LASTEXITCODE
     } catch {
         Write-Log 'ERROR' "py_core fallo: $_"
         return 1
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
 }
 
 # ─── Reparacion de metadatos ───────────────────────────────────────────────
 function Repair-Metadata {
-    param([string]$Dir, [string]$Fmt, [long]$Since, [string]$Cover = '')
+    param([string]$Dir, [string]$Fmt, [long]$Since, [string]$Cover = '', [string]$Session = '')
     # Intento con py_core primero
     try {
-        $result = Invoke-PyCore @('fix-metadata', $Dir, $Fmt)
-        if ($LASTEXITCODE -eq 0) { return }
+        $coreArgs = @('fix-metadata', $Dir, $Fmt)
+        if ($Session) { $coreArgs += @('--session', $Session) }
+        if ($Cover) { $coreArgs += @('--cover', $Cover) }
+        $rc = Invoke-PyCore $coreArgs
+        if ($rc -eq 0) { return }
     } catch {}
     # Fallback a script Python local
     if (-not $HAS_MUTAGEN -or -not $PY_EXE) { return }
@@ -1141,14 +1355,7 @@ function Get-TypeLabel([string]$t) {
     switch ($t) { 'song' { 'Cancion individual' } 'playlist' { 'Playlist' } 'album' { 'Album' } default { 'Desconocido' } }
 }
 
-# ─── Barra de progreso ─────────────────────────────────────────────────────
-function Show-Bar {
-    param([int]$Done, [int]$Total, [int]$Ok, [int]$Err)
-    $pct = if ($Total -gt 0) { [int][math]::Floor($Done * 100 / $Total) } else { 0 }
-    $filled = [int][math]::Floor($pct / 4)
-    $bar = ('█' * $filled) + ('░' * (25 - $filled))
-    Write-Host ("`r  [{0}] {1,3}%  {2}/{3}  ✔ {4}  ✘ {5}   " -f $bar, $pct, $Done, $Total, $Ok, $Err) -NoNewline
-}
+# (La barra de progreso vive en lib/OtterProgress.ps1)
 
 # ─── Selector de carpeta ───────────────────────────────────────────────────
 function Select-DestFolder {
@@ -1381,10 +1588,12 @@ function Show-LyricsMenu {
         Say "  {b}Modo:{/}          $LYRICS_MODE ($md)"
         Say "  {b}Servidor API:{/}  {m}$LRCLIB_HOST{/}"
         Say "  {b}Motores:{/}       $en"
+        Say "  {b}Proveedores:{/}   $LYRICS_PROVIDERS"
+        Say "  {b}Sync:{/}          $LYRICS_SYNC_LEVEL (line=linea, word=palabra)"
         if (-not $HAS_LYRICS) { Say "  {y}⚠ Requiere Python + mutagen + requests.{/}" }
         Say ""
         Say "  {c}1){/} Activar / Desactivar busqueda de letras"
-        Say "  {c}2){/} Modo: Incrustar en el archivo de audio (ID3/FLAC/M4A)"
+        Say "  {c}2){/} Modo: Incrustar en el archivo de audio (ID3/FLAC/M4A/Opus)"
         Say "  {c}3){/} Modo: Guardar como archivo .lrc / .txt separado"
         Say "  {c}4){/} Conectar a Servidor Oficial (https://lrclib.net)"
         Say "  {c}5){/} Conectar a Servidor Local (http://localhost:3300)"
@@ -1393,6 +1602,11 @@ function Show-LyricsMenu {
         if ($LYRICS_AUTO_ALIGN) { Say "{g}ON{/}" } else { Say "{r}OFF{/}" }
         if (-not $HAS_LIBROSA) { Say "  {y}  (requiere librosa, no instalado){/}" } else { Say "" }
         Say "  {c}8){/} Instalar librosa en el venv (para auto-alineacion)"
+        Say "  {c}9){/} Actualizar texto plano a letra sincronizada: " -NoNewline
+        if ($LYRICS_UPGRADE_PLAIN) { Say "{g}ON{/}" } else { Say "{r}OFF{/}" }
+        Say "  {c}10){/} Cambiar proveedores (all / lrclib+multiweb / lrclib)"
+        Say "  {c}11){/} Nivel de sincronizacion: " -NoNewline
+        if ($LYRICS_SYNC_LEVEL -eq 'word') { Say "{g}palabra{/} (requiere librosa)" } else { Say "{g}linea{/}" }
         Say "  {c}0){/} Volver"
         Say ""
         $l = Ask "  Opcion"
@@ -1419,13 +1633,35 @@ function Show-LyricsMenu {
             }
             '8' {
                 if ($PY_EXE) {
-                    Say "  {y}⚙{/} Instalando librosa..."
-                    & $PY_EXE @PY_ARGS -m pip install --disable-pip-version-check librosa 2>$null
-                    if ($LASTEXITCODE -eq 0 -and (Test-PyImport 'import librosa')) {
-                        $script:HAS_LIBROSA = $true
-                        Say "  {g}✔ librosa instalado{/}"
-                    } else { Say "  {r}✘ Fallo la instalacion de librosa.{/}" }
+                    $script:HAS_LIBROSA = Install-AlignmentDeps -Force
                 } else { Say "  {r}Python no disponible.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '9' {
+                $script:LYRICS_UPGRADE_PLAIN = -not $LYRICS_UPGRADE_PLAIN; Save-Config
+                if ($LYRICS_UPGRADE_PLAIN) { Say "  {g}Se reemplazaran letras de texto plano por sincronizadas.{/}" }
+                else { Say "  {y}Se conservaran las letras existentes.{/}" }
+                Start-Sleep -Seconds 1
+            }
+            '10' {
+                switch ($LYRICS_PROVIDERS) {
+                    'all' { $script:LYRICS_PROVIDERS = 'lrclib,multiweb' }
+                    'lrclib,multiweb' { $script:LYRICS_PROVIDERS = 'lrclib' }
+                    default { $script:LYRICS_PROVIDERS = 'all' }
+                }
+                Save-Config
+                Say "  {g}Proveedores: $LYRICS_PROVIDERS{/}"
+                Start-Sleep -Seconds 1
+            }
+            '11' {
+                if ($LYRICS_SYNC_LEVEL -eq 'word') { $script:LYRICS_SYNC_LEVEL = 'line' }
+                else { $script:LYRICS_SYNC_LEVEL = 'word' }
+                Save-Config
+                if ($LYRICS_SYNC_LEVEL -eq 'word' -and -not $HAS_LIBROSA) {
+                    Say "  {y}Nivel palabra activado; instale librosa (opcion 8) para alinear palabras.{/}"
+                } else {
+                    Say "  {g}Nivel de sincronizacion: $LYRICS_SYNC_LEVEL{/}"
+                }
                 Start-Sleep -Seconds 1
             }
             { $_ -eq '0' -or $_ -eq '' } { return }
@@ -1496,7 +1732,7 @@ function Invoke-DownloadMenu {
         switch ($typeMode) {
             'song' {
                 $plFlag = '--no-playlist'
-                $outTpl = $destT + '%(title)s.%(ext)s'
+                $outTpl = $destT + '%(artist,uploader,creator)s - %(title)s.%(ext)s'
             }
             'playlist' {
                 $plFlag = '--yes-playlist'
@@ -1505,7 +1741,7 @@ function Invoke-DownloadMenu {
             'album' {
                 $plFlag = '--yes-playlist'
                 if ($ALBUM_LAYOUT -eq 'single') {
-                    $outTpl = $destT + '%(title)s.%(ext)s'
+                    $outTpl = $destT + '%(artist,uploader,creator)s - %(title)s.%(ext)s'
                 } else {
                     $outTpl = $destT + '%(album,playlist_title)s/%(playlist_index)02d - %(title)s.%(ext)s'
                 }
@@ -1533,7 +1769,10 @@ function Invoke-DownloadMenu {
             '--no-warnings',
             '--config-locations', (Join-Path $SCRIPT_DIR 'otter.conf')
         )
-        if ($FETCH_LYRICS) { $flags += @('--write-sub', '--sub-lang', 'es,en', '--sub-format', 'lrc/best') }
+        # Las letras NO se toman de los subtítulos de YouTube: la fase de
+        # letras (py_core lyrics) busca letra sincronizada en todas las
+        # plataformas e incrusta esa. Descargar los captions automáticos
+        # haría que la pista se viera como "ya tiene letras" con texto basura.
         if ($PP_VALUE) { $flags += @('--postprocessor-args', $PP_VALUE) }
         if ($AFMT -eq 'mp3') { $flags += @('--postprocessor-args', 'ffmpeg:-id3v2_version 3 -write_id3v1 1') }
         if ($COOKIES_BROWSER) { $flags += @('--cookies-from-browser', $COOKIES_BROWSER) }
@@ -1564,67 +1803,107 @@ function Invoke-DownloadMenu {
             Say "  {c}$total elemento(s) en cola{/}`n"
 
             $safeTitle = (ConvertTo-SafeName $DET_TITLE).Replace('%', '%%')
-            $wOutTpl = if ($safeTitle) { $destT + $safeTitle + '/%(title)s.%(ext)s' } else { $destT + '%(title)s.%(ext)s' }
-            $wBase = @('--no-playlist') + $flags + @('--print-to-file', 'after_move:filepath', $session, '--no-progress', '--quiet', '-o', $wOutTpl)
+            if ($safeTitle) {
+                $wOutTpl = $destT + $safeTitle + '/%(artist,uploader,creator)s - %(title)s.%(ext)s'
+            } else {
+                $wOutTpl = $destT + '%(artist,uploader,creator)s - %(title)s.%(ext)s'
+            }
+            # --progress incluso con --quiet: la barra avanza DENTRO de cada
+            # cancion, no solo al terminarla.
+            $wBase = @('--no-playlist') + $flags + @(
+                '--print-to-file', 'after_move:filepath', $session,
+                '--progress', '--newline', '--progress-delta', '0.5',
+                '-o', $wOutTpl
+            )
 
             $active = New-Object System.Collections.ArrayList
             $next = 0; $done = 0; $ok = 0; $err = 0
 
+            Initialize-DownloadBar -Total $total
             try {
                 while ($next -lt $total -or $active.Count -gt 0) {
                     while ($next -lt $total -and $active.Count -lt $PARALLEL_JOBS) {
                         [void]$active.Add((Start-Worker -WArgs ($wBase + $itemUrls[$next]) -Index $next))
                         $next++
                     }
-                    Show-Bar -Done $done -Total $total -Ok $ok -Err $err
-                    Start-Sleep -Milliseconds 400
+
+                    # Avance de las pistas EN CURSO (ultimo % de cada log).
+                    $speed = ''; $eta = ''
+                    foreach ($w in $active) {
+                        if ($w.Proc.HasExited) { continue }
+                        $tail = Get-FileTailText -Path $w.Out -MaxBytes 4096
+                        if (-not $tail) { continue }
+                        $pct = Get-ProgressPercentFromText -Text $tail
+                        if ($pct -ge 0) {
+                            $script:DLState.Active[$w.Index] = $pct
+                            $se = Get-SpeedEtaFromText -Text $tail
+                            if ($se.Speed) { $speed = $se.Speed }
+                            if ($se.Eta) { $eta = $se.Eta }
+                        }
+                    }
+                    Update-DownloadBar -Done $done -Ok $ok -Err $err -Speed $speed -Eta $eta -Stage 'descargando'
+                    Update-AggregateProgress -Parallel
+                    Draw-DownloadBar
+                    Start-Sleep -Milliseconds 300
 
                     for ($k = $active.Count - 1; $k -ge 0; $k--) {
                         $w = $active[$k]
                         if (-not $w.Proc.HasExited) { continue }
-                        if ($w.Proc.ExitCode -eq 0) { $ok++ }
+                        if ((Get-ProcessExitCode -Process $w.Proc) -eq 0) { $ok++ }
                         else {
                             $err++
                             $msg = ''
                             if (Test-Path -LiteralPath $w.Err) {
-                                $msg = (Get-Content -LiteralPath $w.Err -Tail 2 -Encoding UTF8 -ErrorAction SilentlyContinue) -join ' '
+                                $msg = (Get-FileTailText -Path $w.Err -MaxBytes 2048) -replace '\s+', ' '
                             }
                             if ($msg.Length -gt 110) { $msg = $msg.Substring(0, 110) + '…' }
-                            Write-Host ''; Say "  {r}✘{/} #$($w.Index + 1): $msg"
+                            Write-BarMessage -Text ("  ✘ #$($w.Index + 1): $msg") -Color 'Red'
                         }
                         Remove-Item -LiteralPath $w.Out, $w.Err -Force -ErrorAction SilentlyContinue
+                        [void]$script:DLState.Active.Remove($w.Index)
                         $active.RemoveAt($k); $done++
                     }
-                    Show-Bar -Done $done -Total $total -Ok $ok -Err $err
                 }
+                Update-DownloadBar -Done $done -Pct 100
+                Draw-DownloadBar -Force
             } finally {
                 foreach ($w in $active) {
                     try { if (-not $w.Proc.HasExited) { & taskkill /PID $w.Proc.Id /T /F 2>&1 | Out-Null } } catch {}
                     Remove-Item -LiteralPath $w.Out, $w.Err -Force -ErrorAction SilentlyContinue
                 }
+                Complete-DownloadBar
             }
-            Write-Host ''; $status = if ($err -gt 0) { 1 } else { 0 }
+            $status = if ($err -gt 0) { 1 } else { 0 }
         } else {
             Say "  Modo:     {c}Secuencial{/}"
             if ($typeMode -eq 'album') { Say "  Album:    {m}$(Get-AlbumLayoutLabel){/}" }
             Say "  {y}Los elementos con error se omiten.{/}"
             Say ""
-            $cmd = $flags + @($plFlag, '--print-to-file', 'after_move:filepath', $session, '--progress', '--newline', '-o', $outTpl)
+            $cmd = $flags + @($plFlag, '--print-to-file', 'after_move:filepath', $session, '--progress', '--newline', '--progress-delta', '0.5', '-o', $outTpl)
+            $totalHint = 1
+            if ($typeMode -ne 'song' -and $DET_COUNT -match '^\d+$' -and [int]$DET_COUNT -gt 0) {
+                $totalHint = [int]$DET_COUNT
+            }
             Say "  {d}Comando yt-dlp: $YTDLP_BIN $($cmd -join ' ') $url{/}"
-            & $YTDLP_BIN @cmd $url
-            $status = $LASTEXITCODE
+            $status = Invoke-YtDlpWithProgress -YtDlpBin $YTDLP_BIN -Arguments $cmd -Url $url -TotalHint $totalHint
+        }
+
+        Say ""; Say "  {y}⚙{/}  Limpiando nombres y etiquetas..."
+        $cleanOk = $false
+        if ($PY_EXE) {
+            $cleanRc = Invoke-PyCore @('clean-names', $dest, '--manifest', $session, '--only-manifest')
+            if ($cleanRc -eq 0) { $cleanOk = $true }
+        }
+        if ($cleanOk) {
+            Say "  {g}✔ Nombres limpios: Artista feat. Colaborador - Cancion{/}"
+        } else {
+            $cleaned = Clean-FileNames -Folder $dest
+            if ($cleaned -gt 0) { Say "  {g}✔ $cleaned archivo(s) renombrado(s).{/}" }
+            else { Say "  {g}✔ Nombres ya limpios.{/}" }
         }
 
         Say ""; Say "  {y}⚙{/}  Reparando metadatos..."
-        Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL
-
-        Say ""; Say "  {y}⚙{/}  Limpiando nombres de archivo..."
-        $cleaned = Clean-FileNames -Folder $dest
-        if ($cleaned -gt 0) {
-            Say "  {g}✔ $cleaned archivo(s) renombrado(s).{/}"
-        } else {
-            Say "  {g}✔ Nombres ya limpios.{/}"
-        }
+        Repair-Metadata -Dir $dest -Fmt $AFMT -Since $since -Cover $COVER_LOCAL -Session $session
 
         # Verificar que no haya nombres rotos por argumentos vacíos de PowerShell 5.1
         $brokenFiles = @()
@@ -1648,12 +1927,26 @@ function Invoke-DownloadMenu {
             Say ""
             if ($newCount -gt 0) {
                 Say "  {y}⚙{/}  Buscando e incrustando letras ($newCount pista(s))..."
-                try {
-                    $lyrRc = Invoke-PyCore @('lyrics', $dest, $AFMT) 2>$null
-                    if ($lyrRc -ne 0) {
-                        throw "py_core lyrics devolvio codigo $lyrRc"
-                    }
-                } catch {
+                $lyrArgs = @(
+                    'lyrics', $dest, $AFMT,
+                    '--session', $session,
+                    '--host', $LRCLIB_HOST,
+                    '--mode', $LYRICS_MODE,
+                    '--providers', $LYRICS_PROVIDERS,
+                    '--sync-level', $LYRICS_SYNC_LEVEL,
+                    '--embed-style', $LYRICS_EMBED_STYLE,
+                    '--jobs', "$PARALLEL_JOBS",
+                    '--progress',
+                    '--retry-missing'
+                )
+                if ($LYRICS_SIDECAR) { $lyrArgs += '--sidecar' }
+                if ($LYRICS_AUTO_ALIGN) { $lyrArgs += '--auto-align' }
+                if ($LYRICS_UPGRADE_PLAIN) { $lyrArgs += '--upgrade-plain' }
+                if ([int]$LYRICS_OFFSET_MS -ne 0) { $lyrArgs += @('--offset-ms', "$LYRICS_OFFSET_MS") }
+                if ([double]$LYRICS_MIN_CONFIDENCE -gt 0) { $lyrArgs += @('--min-confidence', "$LYRICS_MIN_CONFIDENCE") }
+                if ($LYRICS_LANG) { $lyrArgs += @('--lang', $LYRICS_LANG) }
+                $lyrRc = Invoke-PyCore $lyrArgs
+                if ($lyrRc -ne 0) {
                     Say "  {y}⚠ py_core fallo, usando metodo local.{/}"
                     Invoke-Lyrics -Dir $dest -Fmt $AFMT -SessionFile $session
                 }
@@ -1739,18 +2032,49 @@ function Show-QueueMenu {
 
 # ─── Menu: Biblioteca ──────────────────────────────────────────────────────
 function Show-LibraryMenu {
-    Clear-Host
-    Say "{c}══ Biblioteca musical ══{/}`n"
-    $libDir = if ($LAST_DOWNLOAD_FOLDER -and (Test-Path -LiteralPath $LAST_DOWNLOAD_FOLDER)) { $LAST_DOWNLOAD_FOLDER } else { [Environment]::GetFolderPath('MyMusic') }
-    $inputDir = Ask "  Carpeta a analizar (Enter=$libDir)"
-    if ($inputDir) { $libDir = $inputDir }
-    if (-not (Test-Path -LiteralPath $libDir)) {
-        Say "  {r}Carpeta no encontrada: $libDir{/}"
-        Pause-Menu
-        return
+    while ($true) {
+        Clear-Host
+        Say "{c}══ Biblioteca musical ══{/}`n"
+        Say "  {c}1){/} Informe de la biblioteca (tags, portadas, duplicados)"
+        Say "  {c}2){/} Limpiar nombres y etiquetas de una carpeta"
+        Say "  {c}0){/} Volver"
+        Say ""
+        $lop = Ask "  Opcion"
+        switch ($lop) {
+            '1' {
+                $libDir = if ($LAST_DOWNLOAD_FOLDER -and (Test-Path -LiteralPath $LAST_DOWNLOAD_FOLDER)) { $LAST_DOWNLOAD_FOLDER } else { [Environment]::GetFolderPath('MyMusic') }
+                $inputDir = Ask "  Carpeta a analizar (Enter=$libDir)"
+                if ($inputDir) { $libDir = $inputDir }
+                if (-not (Test-Path -LiteralPath $libDir)) {
+                    Say "  {r}Carpeta no encontrada: $libDir{/}"
+                } else {
+                    [void](Invoke-PyCore @('library', 'report', $libDir))
+                }
+                Pause-Menu
+            }
+            '2' {
+                $cleanDir = Ask "  Carpeta a limpiar (Enter=ultima carpeta)"
+                if (-not $cleanDir) { $cleanDir = $LAST_DOWNLOAD_FOLDER }
+                if (-not $cleanDir -or -not (Test-Path -LiteralPath $cleanDir)) {
+                    Say "  {r}Carpeta no encontrada.{/}"
+                } else {
+                    Say ""; Say "  {y}Vista previa:{/}"
+                    [void](Invoke-PyCore @('clean-names', $cleanDir, '--dry-run'))
+                    $apply = Ask "  ¿Aplicar la limpieza? [s/N]"
+                    if ($apply -match '^[sS]') {
+                        [void](Invoke-PyCore @('clean-names', $cleanDir))
+                        $script:LAST_DOWNLOAD_FOLDER = $cleanDir
+                        Save-Config
+                    } else {
+                        Say "  {y}Sin cambios.{/}"
+                    }
+                }
+                Pause-Menu
+            }
+            '0' { return }
+            default { Say "  {r}Opcion invalida.{/}"; Start-Sleep -Seconds 1 }
+        }
     }
-    [void](Invoke-PyCore @('library','report', $libDir))
-    Pause-Menu
 }
 
 # ─── Menu: Doctor ──────────────────────────────────────────────────────────
@@ -1771,6 +2095,7 @@ function Show-LyricsManagerMenu {
         Say "  {c}3){/} Tool de letras (compare/show/shift/set)"
         Say "  {c}4){/} Ver overrides de offset"
         Say "  {c}5){/} Establecer offset para archivo"
+        Say "  {c}6){/} Buscar letras faltantes en una carpeta (2 pasadas)"
         Say "  {c}0){/} Volver"
         Say ""
         $lop = Ask "  Opcion"
@@ -1817,6 +2142,29 @@ function Show-LyricsManagerMenu {
                 $ms = Ask "  Offset ms (+retrasa / -adelanta)"
                 if ($f -and $ms) { [void](Invoke-PyCore @('lyrics-overrides','set', $f, '--offset', $ms)) }
                 else { Say "  {r}Archivo y offset requeridos.{/}" }
+                Pause-Menu
+            }
+            '6' {
+                $lyrDir = Ask "  Carpeta (Enter=ultima carpeta)"
+                if (-not $lyrDir) { $lyrDir = $LAST_DOWNLOAD_FOLDER }
+                if (-not $lyrDir -or -not (Test-Path -LiteralPath $lyrDir)) {
+                    Say "  {r}Carpeta no encontrada.{/}"
+                } else {
+                    $fmtArg = if ($AFMT -eq 'original') { 'mp3' } else { $AFMT }
+                    $argsList = @(
+                        'lyrics', $lyrDir, $fmtArg,
+                        '--host', $LRCLIB_HOST,
+                        '--mode', $LYRICS_MODE,
+                        '--providers', $LYRICS_PROVIDERS,
+                        '--jobs', "$PARALLEL_JOBS",
+                        '--progress',
+                        '--retry-missing',
+                        '--auto-align'
+                    )
+                    if ($LYRICS_SIDECAR) { $argsList += '--sidecar' }
+                    if ($LYRICS_UPGRADE_PLAIN) { $argsList += '--upgrade-plain' }
+                    [void](Invoke-PyCore $argsList)
+                }
                 Pause-Menu
             }
             '0' { return }
@@ -2081,7 +2429,7 @@ function Show-ResetDefaultsMenu {
         $script:LYRICS_MODE   = 'embed'
         $script:LRCLIB_HOST   = 'https://lrclib.net'
         $script:LYRICS_LANG   = ''
-        $script:LYRICS_PROVIDERS = 'lrclib,multiweb'
+        $script:LYRICS_PROVIDERS = 'all'
         $script:LYRICS_PREFER_SYNCED = $true
         $script:LYRICS_AUTO_ALIGN = $true
         $script:LYRICS_UPGRADE_PLAIN = $false
@@ -2117,8 +2465,8 @@ function Pause-Menu {
 
 # ─── Limpieza al salir ─────────────────────────────────────────────────────
 function Cleanup {
-    foreach ($pid in $CHILD_PIDS) {
-        try { & taskkill /PID $pid /T /F 2>&1 | Out-Null } catch {}
+    foreach ($childPid in $CHILD_PIDS) {
+        try { & taskkill /PID $childPid /T /F 2>&1 | Out-Null } catch {}
     }
     if ($WORK_DIR -and (Test-Path -LiteralPath $WORK_DIR) -and -not $WORK_DONE -and $VERBOSITY -lt 2) {
         Remove-Item -Recurse -Force -LiteralPath $WORK_DIR -ErrorAction SilentlyContinue
@@ -2148,6 +2496,12 @@ function Main {
         return
     }
 
+    # Auto-reparacion del backend Python (si falta lib\otterrip_core)
+    if (-not (Ensure-Backend)) {
+        Say "  {y}⚠{/} Backend Python no disponible (lib\otterrip_core)."
+        Say "  {y}  Las descargas con yt-dlp funcionan; letras/metadatos/cola no.{/}"
+    }
+
     # Instalar dependencias
     Install-Deps
 
@@ -2162,7 +2516,7 @@ function Show-Diagnostico {
 
     Say "  {b}PowerShell:{/} $($PSVersionTable.PSVersion)"
     Say "  {b}Politica de ejecucion:{/} $(Get-ExecutionPolicy)"
-    Say "  {b}Windows:{/} [System.Environment]::OSVersion.VersionString"
+    Say "  {b}Windows:{/} $([System.Environment]::OSVersion.VersionString)"
     Say ""
 
     # Internet
@@ -2192,18 +2546,26 @@ function Show-Diagnostico {
     if ($ffOK) { $ffTxt = "{g}OK{/}" } else { $ffTxt = "{r}No encontrado{/}" }
     Say "  {b}ffmpeg:{/} $ffTxt"
 
-    # Python
+    # Python (en modo diagnostico no pasa por Install-Deps: se comprueba
+    # directamente el venv y los imports para que el reporte sea real).
     $pyOK = Find-Python
-    if ($pyOK) { $pyTxt = "{g}Encontrado{/}" } else { $pyTxt = "{r}No encontrado{/}" }
+    if ($pyOK) {
+        $venvPy = Join-Path $VENV_DIR 'Scripts\python.exe'
+        if (Test-Path -LiteralPath $venvPy) {
+            $script:PY_EXE = $venvPy
+            $script:PY_ARGS = @()
+        }
+    }
+    if ($pyOK) { $pyTxt = "{g}Encontrado{/} ($PY_EXE)" } else { $pyTxt = "{r}No encontrado{/}" }
     Say "  {b}Python:{/} $pyTxt"
     if ($pyOK) {
-        if ($HAS_MUTAGEN) { $mutTxt = "{g}OK{/}" } else { $mutTxt = "{r}FALTO{/}" }
+        if (Test-Mutagen) { $mutTxt = "{g}OK{/}" } else { $mutTxt = "{r}FALTO{/}" }
         Say "  {b}mutagen:{/} $mutTxt"
-        if ($HAS_LYRICS) { $reqTxt = "{g}OK{/}" } else { $reqTxt = "{r}FALTO{/}" }
+        if (Test-PyImport 'import requests') { $reqTxt = "{g}OK{/}" } else { $reqTxt = "{r}FALTO{/}" }
         Say "  {b}requests:{/} $reqTxt"
-        if ($HAS_SYNCED) { $synTxt = "{g}OK{/}" } else { $synTxt = "{r}FALTO{/}" }
+        if (Test-PyImport 'import syncedlyrics') { $synTxt = "{g}OK{/}" } else { $synTxt = "{r}FALTO{/}" }
         Say "  {b}syncedlyrics:{/} $synTxt"
-        if ($HAS_LIBROSA) { $libTxt = "{g}OK{/}" } else { $libTxt = "{r}No instalado{/}" }
+        if (Test-PyImport 'import librosa') { $libTxt = "{g}OK{/}" } else { $libTxt = "{r}No instalado{/}" }
         Say "  {b}librosa:{/} $libTxt"
     }
 
@@ -2222,6 +2584,8 @@ function Show-Diagnostico {
     Say "  {b}Ruta actual:{/} $(Get-Location)"
     Say "  {b}Directorio del script:{/} $SCRIPT_DIR"
     Say "  {b}Lib dir:{/} $LIB_DIR (existe: $(Test-Path $LIB_DIR))"
+    Say "  {b}Barra de progreso:{/} $PROGRESS_LIB (existe: $(Test-Path $PROGRESS_LIB))"
+    Say "  {b}Venv Python:{/} $VENV_DIR"
     Say ""
     Read-Host "  Enter para volver..." | Out-Null
 }

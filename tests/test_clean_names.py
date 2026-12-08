@@ -10,9 +10,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from otterrip_core.clean_names import (
+    _unique_target,
     container_ext,
     clean_and_rename,
     plan_name,
+    plan_track_name,
     split_ext,
 )
 
@@ -164,6 +166,111 @@ class TestCleanAndRename(unittest.TestCase):
             renamed = clean_and_rename(str(dest), dry_run=True)
             self.assertEqual(renamed, 1)
             self.assertTrue((dest / "Song [Official Video].m4a").exists())
+
+
+class TestPlanTrackName(unittest.TestCase):
+    def test_uses_tags_and_cleans_noise(self):
+        new_base, title, artist = plan_track_name(
+            "Me at the zoo (Official Video) [HD]",
+            {"title": "Me at the zoo (Official Video) [HD]", "artist": "jawed - Topic"},
+        )
+        self.assertEqual(new_base, "jawed - Me at the zoo")
+        self.assertEqual(title, "Me at the zoo")
+        self.assertEqual(artist, "jawed")
+
+    def test_keeps_collaborators_from_artist_tag(self):
+        new_base, _title, artist = plan_track_name(
+            "Song",
+            {"title": "Song", "artist": "A, B"},
+        )
+        self.assertEqual(new_base, "A, B - Song")
+        self.assertEqual(artist, "A, B")
+
+    def test_feat_moves_from_title_to_artist(self):
+        new_base, title, artist = plan_track_name(
+            "Song (feat. C)",
+            {"title": "Song (feat. C)", "artist": "A"},
+        )
+        self.assertEqual(new_base, "A feat. C - Song")
+        self.assertEqual(title, "Song")
+        self.assertEqual(artist, "A feat. C")
+
+    def test_feat_stays_in_title_when_no_artist(self):
+        # Sin artista no se puede inventar uno: no se debe poner el feat como artista.
+        self.assertEqual(
+            plan_track_name("Song", {"title": "Song (feat. C)"})[0],
+            "Song (feat. C)",
+        )
+
+    def test_track_number_prefix_is_removed(self):
+        self.assertEqual(plan_track_name("01 - Song")[0], "Song")
+
+    def test_artist_from_tag_when_filename_has_none(self):
+        self.assertEqual(
+            plan_track_name("Song", {"title": "Song", "artist": "X"})[0],
+            "X - Song",
+        )
+
+    def test_already_clean_single_artist(self):
+        self.assertEqual(plan_track_name("Goo Goo Dolls - Iris")[0], "Goo Goo Dolls - Iris")
+
+    def test_artist_repeated_prefix_collapses(self):
+        self.assertEqual(
+            plan_track_name("JON CARLO - Jon Carlo - Quema Mi Vida")[0],
+            "Jon Carlo - Quema Mi Vida",
+        )
+
+
+class TestManifestEdgeCases(unittest.TestCase):
+    def _write(self, path: Path, content: str = "x") -> None:
+        path.write_text(content, encoding="utf-8")
+
+    def test_raw_paths_and_bom_are_rewritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            audio = dest / "Song [Official Video].mp3"
+            self._write(audio)
+            session = dest / "session.txt"
+            # PowerShell 5.1 escribe UTF-8 con BOM y yt-dlp escribe rutas crudas.
+            session.write_text(str(audio) + "\n", encoding="utf-8-sig")
+
+            renamed = clean_and_rename(str(dest), [str(session)], only_manifest=True)
+            self.assertEqual(renamed, 1)
+            self.assertTrue((dest / "Song.mp3").exists())
+            self.assertEqual(session.read_text(encoding="utf-8-sig").strip(), str(dest / "Song.mp3"))
+
+    def test_only_manifest_leaves_other_files_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            listed = dest / "A [Official Video].mp3"
+            other = dest / "B [Official Video].mp3"
+            self._write(listed)
+            self._write(other)
+            session = dest / "session.txt"
+            session.write_text(str(listed) + "\n", encoding="utf-8")
+
+            renamed = clean_and_rename(str(dest), [str(session)], only_manifest=True)
+            self.assertEqual(renamed, 1)
+            self.assertTrue((dest / "A.mp3").exists())
+            self.assertTrue(other.exists())
+
+    def test_case_only_rename_is_allowed(self):
+        # En Windows "song.mp3" y "Song.mp3" son el mismo archivo: el cambio
+        # de mayúsculas debe permitirse (no tratarse como colisión).
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "song.mp3"
+            src.write_text("x", encoding="utf-8")
+            self.assertIsNotNone(_unique_target(Path(tmp) / "Song.mp3", source=src))
+
+    def test_sidecar_follows_audio_rename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            self._write(dest / "Song [Official Video].m4a")
+            self._write(dest / "Song [Official Video].lrc")
+            renamed = clean_and_rename(str(dest))
+            self.assertEqual(renamed, 2)
+            self.assertTrue((dest / "Song.m4a").exists())
+            self.assertTrue((dest / "Song.lrc").exists())
 
 
 if __name__ == "__main__":

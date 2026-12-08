@@ -4,6 +4,7 @@ Verifies that pip install, uv pip install, entry points, and module imports
 work correctly.
 """
 import importlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -75,10 +76,7 @@ class TestInstall:
 
     def test_uv_install_works(self):
         """Verify that uv pip install . works if uv is available."""
-        uv_path = subprocess.run(
-            ["which", "uv"], capture_output=True, text=True
-        )
-        if uv_path.returncode != 0:
+        if shutil.which("uv") is None:
             pytest.skip("uv not installed")
 
         project_root = Path(__file__).resolve().parent.parent

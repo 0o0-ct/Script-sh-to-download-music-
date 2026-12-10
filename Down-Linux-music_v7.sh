@@ -38,7 +38,7 @@ readonly YTDLP_MIN_VERSION="2026.06.30" # Versión mínima de yt-dlp (YouTube ca
 # de forma silenciosa ni deja procesos huérfanos a medias.
 trap '' PIPE
 
-OTTERRIP_VERSION="8.0.0"
+OTTERRIP_VERSION="8.0.1"
 OTTERRIP_REPO="0o0-ct/Script-sh-to-download-music-"
 
 if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
@@ -2998,7 +2998,9 @@ menu() {
 			*) cn_dry=false ;;
 			esac
 			local -a cn_args=()
-			$cn_dry && cn_args+=(--dry-run)
+			if [[ "$cn_dry" == "true" ]]; then
+				cn_args+=(--dry-run)
+				fi
 			echo -e "  ${YELLOW}⚙${NC} Limpiando nombres en: $cn_dir${cn_dry:+ (simulación)}"
 			py_core clean-names "$cn_dir" "${cn_args[@]+"${cn_args[@]}"}" || true
 			pause_enter

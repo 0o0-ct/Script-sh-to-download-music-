@@ -49,12 +49,15 @@ class TestUrlHint(unittest.TestCase):
         )
 
     def test_watch_with_list_no_playlist_flag(self):
-        # Without no_playlist, list= in URL hints "playlist"
+        # A /watch?v=… URL names ONE video: the list= is context
+        # (same philosophy as the bash launcher since v6.1), so the
+        # hint is "song" even without the explicit flag.  A real
+        # playlist link has no v=: it is /playlist?list=… (below).
         self.assertEqual(
             du._url_hint(
                 "https://www.youtube.com/watch?v=abc&list=PLxxx",
             ),
-            "playlist",
+            "song",
         )
 
     def test_watch_with_list_no_playlist_flag_true(self):
@@ -72,6 +75,39 @@ class TestUrlHint(unittest.TestCase):
             du._url_hint("https://youtu.be/abc123"),
             "song",
         )
+
+    def test_youtu_be_with_radio_list_is_song(self):
+        # Regression: youtu.be/<id>?list=RD<id> is YouTube's auto
+        # radio/mix for that one song — not a playlist to download.
+        url = "https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU"
+        self.assertEqual(du._url_hint(url), "song")
+        self.assertEqual(du._url_hint(url, no_playlist=True), "song")
+
+    def test_music_watch_with_radio_list_is_song(self):
+        url = "https://music.youtube.com/watch?v=-e_3Cg9GZFU&list=RD-e_3Cg9GZFU"
+        self.assertEqual(du._url_hint(url), "song")
+
+    def test_shorts_with_list_is_song(self):
+        self.assertEqual(
+            du._url_hint("https://www.youtube.com/shorts/abc123?list=PLxxx"),
+            "song",
+        )
+
+    def test_pure_playlist_rd_still_playlist(self):
+        # No video id: /playlist?list=RD… really is a collection.
+        self.assertEqual(
+            du._url_hint("https://www.youtube.com/playlist?list=RDabc123"),
+            "playlist",
+        )
+
+    def test_single_video_helpers(self):
+        self.assertTrue(du.is_single_video_url("https://youtu.be/abc123?list=RDabc123"))
+        self.assertTrue(du.is_single_video_url("https://music.youtube.com/watch?v=abc&list=RDabc"))
+        self.assertFalse(du.is_single_video_url("https://www.youtube.com/playlist?list=PLxxx"))
+        self.assertFalse(du.is_single_video_url("https://music.youtube.com/album/OLAK5uy_x"))
+        self.assertEqual(du.extract_video_id("https://youtu.be/abc123?t=9"), "abc123")
+        self.assertEqual(du.extract_video_id("https://www.youtube.com/watch?v=abc&list=PLx"), "abc")
+        self.assertEqual(du.extract_video_id("https://www.youtube.com/playlist?list=PLx"), "")
 
 
 class TestDetectionResult(unittest.TestCase):
@@ -214,6 +250,38 @@ class TestClassifyUrl_Mocked(unittest.TestCase):
         self.assertEqual(r.kind, "song")
         self.assertEqual(r.count, 1)
 
+    def test_youtu_be_radio_list_is_song_even_if_ytdlp_reports_mix(self):
+        # Regression: even if yt-dlp describes the RD radio/mix
+        # (472 entries) for youtu.be/<id>?list=RD<id>, the pasted
+        # URL names one song and must classify as such.
+        line = _make_line(
+            playlist_count="472",
+            playlist_title="Mix de la canción",
+            title="La Canción",
+            playlist_id="RD-e_3Cg9GZFU",
+            webpage_url="https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU",
+        )
+        self._patch(line)
+        r = du.classify_url("https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU")
+        self.assertEqual(r.kind, "song")
+        self.assertEqual(r.count, 1)
+
+    def test_music_watch_radio_list_is_song_even_if_ytdlp_reports_mix(self):
+        line = _make_line(
+            playlist_count="472",
+            playlist_title="Mix de la canción",
+            title="La Canción",
+            playlist_id="RD-e_3Cg9GZFU",
+            webpage_url_domain="music.youtube.com",
+            webpage_url="https://music.youtube.com/watch?v=-e_3Cg9GZFU&list=RD-e_3Cg9GZFU",
+        )
+        self._patch(line)
+        r = du.classify_url(
+            "https://music.youtube.com/watch?v=-e_3Cg9GZFU&list=RD-e_3Cg9GZFU"
+        )
+        self.assertEqual(r.kind, "song")
+        self.assertEqual(r.count, 1)
+
     # -- Fallback on network failure --
 
     def test_fallback_on_timeout(self):
@@ -228,6 +296,14 @@ class TestClassifyUrl_Mocked(unittest.TestCase):
         m.run.side_effect = OSError("no yt-dlp")
         r = du.classify_url("https://www.youtube.com/playlist?list=PLxxx")
         self.assertEqual(r.kind, "playlist")
+        self.assertEqual(r.source, "fallback")
+
+    def test_fallback_youtu_be_radio_list_is_song(self):
+        # No network at all: the URL alone already says "one song".
+        m = mock.patch.object(du, "subprocess").start()
+        m.run.side_effect = OSError("no yt-dlp")
+        r = du.classify_url("https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU")
+        self.assertEqual(r.kind, "song")
         self.assertEqual(r.source, "fallback")
 
     def test_fallback_empty_stdout(self):

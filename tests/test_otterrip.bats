@@ -670,6 +670,28 @@ EOF
     grep -q '"filepath": "/tmp/dos.mp3"' "$TEST_ROOT/session.final"
 }
 
+@test "_run_engine_download pasa --no-playlist al motor cuando es canción" {
+    # Regresión: el motor ignoraba el tipo detectado y expandía el
+    # list=RD… de una canción (472 pistas) pese a detectar «1».
+    py_core() {
+        if [[ "${1:-}" == "download" && "${3:-}" == "--help" ]]; then
+            return 0
+        fi
+        printf '%s\n' "$@" >"$TEST_ROOT/engine-args.txt"
+        cat <<'EOF'
+{"type": "summary", "total": 1, "ok": 1, "errors": 0, "skipped": 0, "cancelled": 0}
+EOF
+    }
+    mkdir -p "$TEST_ROOT/dest"
+    run _run_engine_download "https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU" "$TEST_ROOT/dest" "$TEST_ROOT/session.final" "song"
+    [ "$status" -eq 0 ]
+    grep -qx -- "--no-playlist" "$TEST_ROOT/engine-args.txt"
+
+    run _run_engine_download "https://www.youtube.com/playlist?list=PLxxx" "$TEST_ROOT/dest" "$TEST_ROOT/session.final" "playlist"
+    [ "$status" -eq 0 ]
+    ! grep -qx -- "--no-playlist" "$TEST_ROOT/engine-args.txt"
+}
+
 @test "merge_lyrics_summary combina los dos resúmenes" {
     printf 'found=2\nnotfound=3\nalready=1\n' > "$TEST_ROOT/res1.txt"
     printf 'found=4\nnotfound=1\nalready=3\n' > "$TEST_ROOT/res2.txt"
@@ -717,6 +739,20 @@ EOF
 @test "detect_url_type con URL de YouTube Music watch (fallback)" {
     detect_url_type "https://music.youtube.com/watch?v=abc123"
     [ "$DETECTED_TYPE" = "song" ]
+}
+
+@test "detect_url_type con youtu.be y list=RD (radio) es canción individual" {
+    # Regresión: youtu.be/<id>?list=RD<id> es la radio/mix automática
+    # de UNA canción; no debe expandirse como playlist de cientos.
+    detect_url_type "https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU"
+    [ "$DETECTED_TYPE" = "song" ]
+    [ "$DETECTED_COUNT" = "1" ]
+}
+
+@test "detect_url_type con music.youtube watch y list=RD es canción" {
+    detect_url_type "https://music.youtube.com/watch?v=-e_3Cg9GZFU&list=RD-e_3Cg9GZFU"
+    [ "$DETECTED_TYPE" = "song" ]
+    [ "$DETECTED_COUNT" = "1" ]
 }
 
 @test "detect_url_type con URL insegura devuelve fallback" {

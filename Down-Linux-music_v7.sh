@@ -2117,8 +2117,13 @@ detect_url_type() {
 		return 0
 	fi
 
-	# Un enlace /watch?...&list=... se trata como canción (igual que v6.1).
-	if [[ "$lower" =~ ^https?://(www\.)?(youtube\.com|youtu\.be)/watch\? ]] && [[ "$lower" == *"list="* ]]; then
+	# Un enlace que señala UN vídeo se trata como canción (igual que v6.1):
+	# /watch?v=…&list=…, youtu.be/<id>?list=RD… (radio/mix automática),
+	# music.youtube.com/watch?v=…, /shorts/<id>… — el list= es contexto
+	# («radio» de YouTube), no la intención de descargar toda la lista.
+	# La playlist «de verdad» no lleva vídeo: es /playlist?list=… o /album/….
+	if [[ "$lower" =~ ^https?://([a-z0-9-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)/ ]] &&
+		[[ "$lower" == *"/watch?"* || "$lower" =~ youtu\.be/[^/?]+ || "$lower" =~ /(shorts|live|embed|v)/[^/?]+ ]]; then
 		no_playlist=1
 	fi
 
@@ -2157,6 +2162,12 @@ detect_url_type() {
 		if [[ "$lower" == *"/album/"* || "$lower" == *"/albums/"* ]]; then
 			DETECTED_TYPE="album"
 		elif [[ "$lower" == *"/playlist"* || "$lower" == *"/sets/"* ]]; then
+			DETECTED_TYPE="playlist"
+		elif ((no_playlist == 1)); then
+			# Vídeo individual con list= (p. ej. youtu.be/<id>?list=RD…):
+			# canción, aunque el backend Python no haya respondido.
+			DETECTED_TYPE="song"
+		elif [[ "$lower" == *"list="* ]]; then
 			DETECTED_TYPE="playlist"
 		else
 			DETECTED_TYPE="song"
@@ -4444,9 +4455,10 @@ download_job() {
 # @param $1 URL a descargar.
 # @param $2 Carpeta de destino.
 # @param $3 Archivo de sesión final.
+# @param $4 Tipo detectado (song|playlist|album); opcional por compatibilidad.
 # @return 0 si el motor Python funciona, 1 para usar fallback bash.
 _run_engine_download() {
-	local url="$1" dest="$2" session_final="$3"
+	local url="$1" dest="$2" session_final="$3" type_mode="${4:-}"
 	local archive="$dest/.otterrip_archive"
 	local -a extra_flags=()
 
@@ -4462,6 +4474,11 @@ _run_engine_download() {
 	[[ -n "$OTTERRIP_PROXY" ]] && extra_flags+=(--proxy "$OTTERRIP_PROXY")
 	[[ -n "$COOKIES_BROWSER" ]] && extra_flags+=(--cookies-from-browser "$COOKIES_BROWSER")
 	[[ -n "$COOKIES_FILE" ]] && extra_flags+=(--cookies "$COOKIES_FILE")
+	# CRÍTICO: si es una canción, el motor debe recibir --no-playlist.
+	# Sin esto ignoraba el tipo detectado y una URL con list=RD…
+	# (radio/mix de YouTube) expandía la lista entera (cientos de pistas)
+	# aunque la detección hubiera dicho «Canción individual · 1».
+	[[ "$type_mode" == "song" ]] && extra_flags+=(--no-playlist)
 
 	# Procesar los eventos JSON del motor EN TIEMPO REAL.
 	# La barra es el avance AGREGADO real: suma del % de TODAS las pistas
@@ -4828,7 +4845,7 @@ _download_job_body() {
 
 	# ── Pasada 1: intentar motor Python primero, fallback a bash ──
 	local engine_used="false"
-	if _run_engine_download "$url" "$dest" "$WORK_DIR/session.engine"; then
+	if _run_engine_download "$url" "$dest" "$WORK_DIR/session.engine" "$type_mode"; then
 		engine_used="true"
 		download_rc=0
 		# JOB_OK/JOB_ERRORS/JOB_SKIPPED ya los fijó el motor.  Hay que

@@ -261,6 +261,20 @@ class TestYtDlpOpts:
             assert opts.get("embedlyrics", False) is False
             assert opts.get("writelyrics", False) is False
 
+    def test_no_playlist_flag_in_opts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir, no_playlist=True)
+            assert engine.no_playlist is True
+            opts = engine._build_ytdlp_opts()
+            assert opts.get("noplaylist") is True
+
+    def test_default_keeps_playlist_expansion(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir)
+            assert engine.no_playlist is False
+            opts = engine._build_ytdlp_opts()
+            assert opts.get("noplaylist", False) is False
+
     def test_proxy_in_opts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             engine = DownloadEngine(dest=tmpdir, proxy="http://proxy:8080")
@@ -277,6 +291,61 @@ class TestYtDlpOpts:
             assert mf({"duration": 100}) is not None  # below min -> skipped
             assert mf({"duration": 700}) is not None  # above max -> skipped
             assert mf({}) is None  # no duration -> accepted
+
+
+class TestExtractPlaylistSingleVideo:
+    """extract_playlist must never expand a single-video URL's list=."""
+
+    def _mock_ydl_returning(self, mock_ytdlp, info):
+        mock_ydl = MagicMock()
+        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
+        mock_ydl.__exit__ = MagicMock(return_value=False)
+        mock_ydl.extract_info = MagicMock(return_value=info)
+        mock_ytdlp.YoutubeDL = MagicMock(return_value=mock_ydl)
+        return mock_ydl
+
+    @patch("otterrip_core.download_engine.HAS_YT_DLP", True)
+    @patch("otterrip_core.download_engine.yt_dlp")
+    def test_radio_mix_url_yields_only_the_pasted_song(self, mock_ytdlp, capsys):
+        # Regression: youtu.be/<id>?list=RD<id> expanded to 472 tracks.
+        info = {
+            "title": "Mix de la canción",
+            "entries": [
+                {"id": "otra1", "title": "Vecina", "url": "https://youtube.com/watch?v=otra1"},
+                {"id": "-e_3Cg9GZFU", "title": "La Canción", "url": "https://youtube.com/watch?v=-e_3Cg9GZFU"},
+                {"id": "otra2", "title": "Vecina 2", "url": "https://youtube.com/watch?v=otra2"},
+            ],
+        }
+        self._mock_ydl_returning(mock_ytdlp, info)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir, workers=1)
+            entries = engine.extract_playlist(
+                "https://youtu.be/-e_3Cg9GZFU?list=RD-e_3Cg9GZFU"
+            )
+        assert len(entries) == 1
+        assert entries[0].id == "-e_3Cg9GZFU"
+        passed_opts = mock_ytdlp.YoutubeDL.call_args[0][0]
+        assert passed_opts.get("noplaylist") is True
+
+    @patch("otterrip_core.download_engine.HAS_YT_DLP", True)
+    @patch("otterrip_core.download_engine.yt_dlp")
+    def test_pure_playlist_url_still_expands(self, mock_ytdlp, capsys):
+        info = {
+            "title": "Mi playlist",
+            "entries": [
+                {"id": f"id{i}", "title": f"T{i}", "url": f"https://youtube.com/watch?v=id{i}"}
+                for i in range(3)
+            ],
+        }
+        self._mock_ydl_returning(mock_ytdlp, info)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = DownloadEngine(dest=tmpdir, workers=1)
+            entries = engine.extract_playlist(
+                "https://www.youtube.com/playlist?list=PLxxx"
+            )
+        assert len(entries) == 3
+        passed_opts = mock_ytdlp.YoutubeDL.call_args[0][0]
+        assert passed_opts.get("noplaylist", False) is False
 
 
 class TestWorkerDownloadWithoutYtDlp:

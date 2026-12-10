@@ -419,6 +419,7 @@ def build_parser() -> argparse.ArgumentParser:
     dl_engine.add_argument("--proxy", default="", help="Proxy URL")
     dl_engine.add_argument("--cookies-from-browser", default="", help="Browser for cookies")
     dl_engine.add_argument("--cookies", default="", help="Cookies file path")
+    dl_engine.add_argument("--no-playlist", action="store_true", help="Single song even if the URL carries list=")
 
     # --- ytdlp ---
     p = sub.add_parser("ytdlp", help="yt-dlp version management")
@@ -598,6 +599,7 @@ def _run_download(args) -> int:
             proxy=proxy if proxy else None,
             cookies_from_browser=cookies_browser if cookies_browser else None,
             cookies_file=cookies_file if cookies_file else None,
+            no_playlist=getattr(args, "no_playlist", False),
         )
 
         try:

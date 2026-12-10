@@ -33,6 +33,16 @@ from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger("otterrip_core.download_engine")
 
+try:
+    from otterrip_core.detect_url import extract_video_id, is_single_video_url
+except Exception:  # pragma: no cover - module always present in the package
+
+    def is_single_video_url(url: str) -> bool:  # type: ignore[no-redef]
+        return False
+
+    def extract_video_id(url: str) -> str:  # type: ignore[no-redef]
+        return ""
+
 
 class _SilentYtdlpLogger:
     """Silencia la salida propia de yt-dlp: el motor ya emite eventos JSON."""
@@ -221,6 +231,7 @@ class DownloadEngine:
         cookies_from_browser: Optional[str] = None,
         cookies_file: Optional[str] = None,
         embed_thumbnail: bool = True,
+        no_playlist: bool = False,
     ):
         """Initialize the download engine.
 
@@ -237,6 +248,9 @@ class DownloadEngine:
             cookies_from_browser: Browser name for cookies.
             cookies_file: Cookies file path.
             embed_thumbnail: Whether to embed video thumbnail.
+            no_playlist: Treat the URL as a single song even if it
+                carries ``list=`` (radio/mix).  Single-video URLs are
+                also detected automatically in ``extract_playlist``.
         """
         self.dest = Path(dest)
         self.format_profile = format_profile.lower()
@@ -250,6 +264,7 @@ class DownloadEngine:
         self.cookies_from_browser = cookies_from_browser
         self.cookies_file = cookies_file
         self.embed_thumbnail = embed_thumbnail
+        self.no_playlist = bool(no_playlist)
 
         # Thread-safe cancellation set
         self._cancelled: Set[str] = set()
@@ -292,6 +307,8 @@ class DownloadEngine:
             "match_filter": self._match_filter_duration,
             "extract_flat": False,
         }
+        if self.no_playlist:
+            opts["noplaylist"] = True
 
         # Audio format settings
         if self.format_profile == "original":
@@ -407,6 +424,13 @@ class DownloadEngine:
         opts = self._build_ytdlp_opts()
         opts["extract_flat"] = "in_playlist"
         opts["playlistend"] = None
+        # Defense in depth: a URL naming ONE video (…/watch?v=…&list=RD…,
+        # youtu.be/<id>?list=RD…) must never be expanded into its
+        # auto-generated radio/mix (hundreds of entries), even when the
+        # caller forgot to pass no_playlist / --no-playlist.
+        force_single = self.no_playlist or is_single_video_url(url)
+        if force_single:
+            opts["noplaylist"] = True
         opts["progress_hooks"] = []  # No progress needed for extraction
         opts["postprocessor_hooks"] = []
 
@@ -457,6 +481,13 @@ class DownloadEngine:
                     "retryable": True,
                 }
             )
+
+        if force_single and len(entries) > 1:
+            # Belt and braces: if an extractor still returned the whole
+            # mix/radio list, keep only the video the URL actually names.
+            wanted = extract_video_id(url)
+            chosen = next((e for e in entries if wanted and e.id == wanted), None)
+            entries = [chosen or entries[0]]
 
         self._total_entries = len(entries)
         _emit_json(
@@ -593,6 +624,8 @@ class DownloadEngine:
                     )
 
             opts = self._build_ytdlp_opts()
+            if self.no_playlist or is_single_video_url(entry.url):
+                opts["noplaylist"] = True
             # Use simpler progress hook for workers
             opts["progress_hooks"] = [lambda d, e=entry: self._progress_hook(d, e)]
 
@@ -924,6 +957,7 @@ def run_download_engine(args) -> int:
         proxy=getattr(args, "proxy", None),
         cookies_from_browser=getattr(args, "cookies_from_browser", None),
         cookies_file=getattr(args, "cookies", None),
+        no_playlist=getattr(args, "no_playlist", False),
     )
 
     try:
@@ -962,6 +996,7 @@ if __name__ == "__main__":
     parser.add_argument("--proxy", help="Proxy URL")
     parser.add_argument("--cookies-from-browser", help="Browser cookies")
     parser.add_argument("--cookies", help="Cookies file")
+    parser.add_argument("--no-playlist", action="store_true", help="Download a single song even if the URL carries list=")
 
     args = parser.parse_args()
     sys.exit(run_download_engine(args))

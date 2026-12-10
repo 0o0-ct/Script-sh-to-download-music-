@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 from typing import Any, Dict, Optional
+from urllib.parse import parse_qs, urlparse
 
 # ── Data types ─────────────────────────────────────────────────────
 
@@ -50,13 +51,94 @@ class DetectionResult:
 # ── URL pattern heuristics (fallback only) ─────────────────────────
 
 
+def _is_youtube_host(hostname: str) -> bool:
+    h = (hostname or "").lower()
+    return (
+        h in ("youtu.be", "youtube.com", "youtube-nocookie.com")
+        or h.endswith(".youtube.com")
+        or h.endswith(".youtu.be")
+        or h.endswith(".youtube-nocookie.com")
+    )
+
+
+def is_pure_collection_url(url: str) -> bool:
+    """True for URLs that name a collection itself (no single video).
+
+    Examples: ``/playlist?list=…``, ``/album/<id>``, ``/sets/<id>``.
+    A ``/watch?v=…&list=…`` URL is NOT a pure collection: it names one
+    video and merely carries the playlist as context.
+    """
+    if not url:
+        return False
+    try:
+        path = (urlparse(url).path or "").lower()
+    except (ValueError, TypeError):
+        return False
+    return (
+        path.startswith("/playlist")
+        or path.startswith("/album")
+        or path.startswith("/albums")
+        or "/sets/" in path
+    )
+
+
+def extract_video_id(url: str) -> str:
+    """Video id named by a YouTube URL (``""`` when it names none).
+
+    Covers ``watch?v=…``, ``youtu.be/<id>``, ``/shorts/<id>``,
+    ``/live/<id>``, ``/embed/<id>`` and ``/v/<id>`` on any YouTube host
+    (www, m, music, …).
+    """
+    if not url:
+        return ""
+    try:
+        parts = urlparse(url)
+    except (ValueError, TypeError):
+        return ""
+    if not _is_youtube_host(parts.hostname or ""):
+        return ""
+    video = (parse_qs(parts.query or "").get("v") or [""])[0].strip()
+    if video:
+        return video
+    segments = [s for s in (parts.path or "").split("/") if s]
+    if not segments:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        first = segments[0].lower()
+        return "" if first in ("playlist", "album", "albums") else segments[0]
+    if segments[0].lower() in ("shorts", "live", "embed", "v") and len(segments) >= 2:
+        return segments[1]
+    return ""
+
+
+def is_single_video_url(url: str) -> bool:
+    """True when *url* identifies ONE video, even if it carries ``list=``.
+
+    YouTube appends ``list=RD…`` (auto-generated radio/mix), ``list=PL…``
+    or ``list=OLAK5uy_…`` to links copied from the player.  Expanding
+    that parameter downloads hundreds of tracks instead of the song the
+    user pasted, so a URL naming a video is always a single song.  A
+    real playlist/album link has no video id: it is a pure collection
+    URL (``/playlist?list=…``, ``/album/…``).
+    """
+    if not url or is_pure_collection_url(url):
+        return False
+    return bool(extract_video_id(url))
+
+
 def _url_hint(url: str, no_playlist: bool = False) -> str:
     """Very coarse hint from URL structure — used ONLY as fallback."""
+    # A URL naming one video is a song even with list=RD…/PL… attached
+    # (youtu.be/<id>?list=…, music…/watch?v=…&list=…, /shorts/<id>…).
+    if is_single_video_url(url):
+        return "song"
     u = url.lower()
     album = any(seg in u for seg in ("/album/", "/albums/", "olak5uy_"))
     collection = any(seg in u for seg in ("/playlist", "/sets/", "/album/", "/albums/", "list="))
-    if no_playlist and "/watch" in u:
+    if no_playlist and not is_pure_collection_url(url):
         collection = False
+        album = False
     if album:
         return "album"
     if collection:
@@ -212,8 +294,11 @@ def classify_url(
     cookies_file / cookies_browser:
         Cookie configuration passed through to yt-dlp.
     no_playlist:
-        If True, a ``/watch`` URL with ``list=`` is treated as a single
-        song, not as a playlist download.
+        If True, a URL with ``list=`` is treated as a single song, not
+        as a playlist download.  URLs naming one video (``/watch?v=…``,
+        ``youtu.be/<id>``, ``/shorts/<id>``…) are always single songs,
+        with or without this flag; only pure collection URLs
+        (``/playlist?list=…``, ``/album/…``) are playlists/albums.
     timeout:
         Maximum seconds for a single yt-dlp invocation.
 
@@ -225,6 +310,13 @@ def classify_url(
     if not url:
         return DetectionResult("song", count=1, source="error")
 
+    # A URL naming one video (watch?v=…, youtu.be/<id>, /shorts/<id>…)
+    # is a song even when it carries list=RD… (radio/mix), list=PL… or
+    # list=OLAK5uy_…: yt-dlp would otherwise expand the auto-generated
+    # mix (hundreds of entries) for a single pasted song.
+    single = is_single_video_url(url)
+    effective_no_playlist = no_playlist or single
+
     # ── Fast path: query yt-dlp ──────────────────────────────────
     fields = _query_ytdlp(
         url,
@@ -232,13 +324,13 @@ def classify_url(
         js_args,
         cookies_file,
         cookies_browser,
-        no_playlist,
+        effective_no_playlist,
         timeout,
     )
 
     if fields is None:
         # Network failure, timeout, or yt-dlp not available
-        kind = _url_hint(url, no_playlist)
+        kind = _url_hint(url, effective_no_playlist)
         return DetectionResult(kind, source="fallback")
 
     raw_count = fields.get("playlist_count", "")
@@ -255,11 +347,11 @@ def classify_url(
     page_l = (page or "").lower()
 
     # Is this a pure collection URL (playlist/album page, not /watch)?
-    pure_collection = any(seg in url_l for seg in ("/playlist", "/sets/", "/album/", "/albums/"))
+    pure_collection = is_pure_collection_url(url)
 
     # Collection if yt-dlp reports playlist metadata or >1 entries
     collection = bool(ptitle or pid) or count > 1 or pure_collection
-    if no_playlist and not pure_collection:
+    if effective_no_playlist and not pure_collection:
         collection = False
 
     # Album detection: music.youtube.com + OLAK5uy_ playlist ID,

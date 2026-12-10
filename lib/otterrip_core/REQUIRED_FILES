@@ -5,8 +5,8 @@ adapters/base.py
 adapters/lrclib.py
 adapters/multiweb.py
 adapters/syncedlyrics_adapter.py
-aligner.py
 align.py
+aligner.py
 audio_fingerprint.py
 classify_log.py
 clean_names.py
@@ -22,9 +22,9 @@ fix_metadata.py
 library.py
 lrc_cache.py
 lrc_validator.py
+lyrics.py
 lyrics_bundle.py
 lyrics_overrides.py
-lyrics.py
 lyrics_tool.py
 lyrics_verify.py
 merge_sessions.py
@@ -44,8 +44,3 @@ state_db.py
 subscriptions.py
 verify_session.py
 ytdlp_manager.py
-adapters/base.py
-adapters/__init__.py
-adapters/lrclib.py
-adapters/multiweb.py
-adapters/syncedlyrics_adapter.py

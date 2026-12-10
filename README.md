@@ -50,7 +50,7 @@ Haz **doble clic en `OtterSplash.bat`** desde la carpeta extraída.
 
 ```
 ╔══════════════════════════════════════════════════════╗
-║              🦦 OTTER SPLASH v8.0.0                 ║
+║              🦦 OTTER SPLASH v8.0.1                 ║
 ╚══════════════════════════════════════════════════════╝
 
   Perfil:      MP3 320 kbps
@@ -175,13 +175,13 @@ git pull origin main
 ### Backend automático
 
 Cuando el script no encuentre un backend compatible junto a sí mismo, lo
-descargará automáticamente desde la etiqueta inmutable `v8.0.0`, verificará
+descargará automáticamente desde la etiqueta inmutable `v8.0.1`, verificará
 su SHA-256 y lo instalará en:
 
 ```
-$XDG_DATA_HOME/otterrip/app/v8.0.0
+$XDG_DATA_HOME/otterrip/app/v8.0.1
 # o equivalentemente:
-~/.local/share/otterrip/app/v8.0.0
+~/.local/share/otterrip/app/v8.0.1
 ```
 
 El entorno virtual de Python se crea en `$XDG_DATA_HOME/otterrip/venv`.
@@ -248,28 +248,30 @@ Las opciones se guardan en la configuración y pueden ajustarse desde el menú:
 El backend Python (`lib/otterrip_core/`) se distribuye como paquete TAR:
 
 ```
-packages/otterrip-backend-v8.0.0.tar.gz
+packages/otterrip-backend-v8.0.1.tar.gz
 ```
 
 Contiene `lib/` y `requirements.txt`. El script solo acepta el SHA-256
 incluido para esa versión y obtiene el paquete desde la etiqueta inmutable
-`v8.0.0` en GitHub.
+`v8.0.1` en GitHub.
 
 Para publicar una nueva versión:
 
-1. Actualiza `OTTERRIP_VERSION` en el script y `lib/otterrip_core/VERSION`.
-2. Construye el paquete:
+1. Actualiza todas las declaraciones de versión y reconstruye el paquete:
 
    ```bash
-   mkdir -p packages
-   tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-     --exclude='__pycache__' -cf - lib requirements.txt \
-     | gzip -n > "packages/otterrip-backend-v${VERSION}.tar.gz"
+   python3 tools/bump_version.py 8.1.0
    ```
 
-3. Calcula el digest con `sha256sum` y actualiza `BACKEND_SHA256` en el script.
-4. Verifica las pruebas, confirma el paquete y el script, y crea la etiqueta
-   `v${VERSION}` sobre ese commit.
+2. Verifica las pruebas y confirma los cambios:
+
+   ```bash
+   bash build_backend.sh --check
+   python3 -m pytest tests/ -q
+   ```
+
+3. Crea la etiqueta `v${VERSION}` sobre ese commit. El workflow de release
+   reconstruirá, verificará y publicará el paquete en GitHub Releases.
 
 El TAR se construye de forma determinista (`tar --sort=name --mtime='@0'
 --owner=0 --group=0 --numeric-owner` + `gzip -n`) y excluye `*.egg-info` y
@@ -357,7 +359,7 @@ manualmente para ejecutar `pytest`.
 
 ## 📄 Licencia
 
-Misma licencia que el proyecto original (MIT/Apache-2.0). Ver `LICENSE`.
+Licenciado bajo MIT. Ver `LICENSE`.
 
 ---
 

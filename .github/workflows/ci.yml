@@ -83,14 +83,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Aviso informativo: el TAR se regenera una sola vez al publicar.
-      # Nunca bloquea el CI (continue-on-error + ::warning::).
-      - name: Aviso de backend empaquetado desactualizado
-        continue-on-error: true
-        run: |
-          if ! bash build_backend.sh --check; then
-            echo "::warning::El TAR de backend no coincide con lib/ + requirements.txt (se regenera al publicar)."
-          fi
+      - name: Verify backend package
+        run: bash build_backend.sh --check
 
   pester:
     runs-on: windows-latest

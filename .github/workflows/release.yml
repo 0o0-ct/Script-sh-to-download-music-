@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies and run tests
+        run: |
+          uv pip install --system -r requirements.txt
+          uv pip install --system pytest pytest-asyncio
+          PYTHONPATH=lib python -m pytest tests/ -q
+
+      - name: Build and verify backend
+        run: |
+          bash build_backend.sh
+          bash build_backend.sh --check
+          tag_version="${GITHUB_REF_NAME#v}"
+          file_version="$(tr -d '[:space:]' < lib/otterrip_core/VERSION)"
+          if [[ "$tag_version" != "$file_version" ]]; then
+            echo "::error::Tag v${tag_version} does not match backend version ${file_version}"
+            exit 1
+          fi
+          bash -n Down-Linux-music_v7.sh
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(tr -d '[:space:]' < lib/otterrip_core/VERSION)"
+          archive="packages/otterrip-backend-v${version}.tar.gz"
+          gh release create "$GITHUB_REF_NAME" "$archive" \
+            --title "OtterRip v${version}" \
+            --generate-notes

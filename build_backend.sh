@@ -37,6 +37,8 @@ VERSION_FILE="$CORE_DIR/VERSION"
 REQUIRED_FILES="$CORE_DIR/REQUIRED_FILES"
 PACKAGES_DIR="$SCRIPT_DIR/packages"
 BASH_SCRIPT="$SCRIPT_DIR/Down-Linux-music_v7.sh"
+POWERSHELL_SCRIPT="$SCRIPT_DIR/OtterSplash.ps1"
+PYPROJECT_FILE="$SCRIPT_DIR/pyproject.toml"
 
 # Archivos fuente que debe contener el paquete (rutas relativas a la raíz).
 # Se excluyen cachés y egg-info para que el TAR sea reproducible.
@@ -166,6 +168,23 @@ if [[ -f "$BASH_SCRIPT" ]]; then
     echo "Bash script updated."
 else
     echo "WARNING: $BASH_SCRIPT not found, skipping update."
+fi
+
+# Keep the other version declarations in sync with the backend source.
+if [[ -f "$POWERSHELL_SCRIPT" ]]; then
+    sed -i \
+        -e "0,/\$script:OTTERRIP_VERSION = '[^']*'/s//\$script:OTTERRIP_VERSION = '${VERSION}'/" \
+        -e "s/v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*— Windows/v${VERSION}— Windows/" \
+        -e "s/v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]* — Iniciando/v${VERSION} — Iniciando/" \
+        "$POWERSHELL_SCRIPT"
+    sed -i "s/OTTER SPLASH v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*/OTTER SPLASH v${VERSION}/g" "$POWERSHELL_SCRIPT"
+    sed -i "s/OtterSplash v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]* - Diagnostico/OtterSplash v${VERSION} - Diagnostico/g" "$POWERSHELL_SCRIPT"
+    echo "Windows launcher updated."
+fi
+
+if [[ -f "$PYPROJECT_FILE" ]]; then
+    sed -i "s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" "$PYPROJECT_FILE"
+    echo "pyproject.toml updated."
 fi
 
 # Verify TAR integrity

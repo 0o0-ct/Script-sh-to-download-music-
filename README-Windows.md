@@ -143,7 +143,7 @@ lib/otterrip_core/                  # backend Python (descarga, letras, nombres,
 
 ```
 ╔══════════════════════════════════════════════════════╗
-║              🦦 OTTER SPLASH v8.0.0                 ║
+║              🦦 OTTER SPLASH v8.0.1                 ║
 ╚══════════════════════════════════════════════════════╝
 
   Perfil:      MP3 320 kbps
@@ -376,7 +376,7 @@ de nombres, letras y barra de progreso se ejecutan normalmente.
 
 ## 📝 Licencia
 
-Misma licencia que el proyecto original (MIT/Apache-2.0). Ver `LICENSE`.
+Licenciado bajo MIT. Ver `LICENSE`.
 
 ## 🔗 Enlaces
 

@@ -8,11 +8,23 @@ import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestBackendPackage(unittest.TestCase):
+    def test_declared_versions_match(self):
+        version_file = ROOT / "lib" / "otterrip_core" / "VERSION"
+        version = version_file.read_text(encoding="utf-8").strip()
+
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        bash = (ROOT / "Down-Linux-music_v7.sh").read_text(encoding="utf-8")
+        powershell = (ROOT / "OtterSplash.ps1").read_text(encoding="utf-8")
+
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        self.assertIn(f'version = "{version}"', pyproject)
+        self.assertIn(f'OTTERRIP_VERSION="{version}"', bash)
+        self.assertIn(f"$script:OTTERRIP_VERSION = '{version}'", powershell)
+
     def _get_package(self):
         """Return the backend package path, or None if it doesn't exist."""
         script = (ROOT / "Down-Linux-music_v7.sh").read_text(encoding="utf-8")
@@ -67,16 +79,8 @@ class TestBackendPackage(unittest.TestCase):
             manifest_file = archive.extractfile("lib/otterrip_core/REQUIRED_FILES")
             self.assertIsNotNone(manifest_file)
             assert manifest_file is not None
-            manifest = {
-                f"lib/otterrip_core/{line}"
-                for line in manifest_file.read().decode().splitlines()
-                if line
-            }
-            python_modules = {
-                name
-                for name in names
-                if name.startswith("lib/otterrip_core/") and name.endswith(".py")
-            }
+            manifest = {f"lib/otterrip_core/{line}" for line in manifest_file.read().decode().splitlines() if line}
+            python_modules = {name for name in names if name.startswith("lib/otterrip_core/") and name.endswith(".py")}
             self.assertEqual(manifest, python_modules)
 
     @unittest.skipUnless(shutil.which("bash"), "bash requerido")
@@ -105,9 +109,7 @@ class TestBackendPackage(unittest.TestCase):
                     "OTTERRIP_CONFIG_DIR": str(temp / "config"),
                     "OTTERRIP_STATE_DIR": str(temp / "state"),
                     "OTTERRIP_CACHE_DIR": str(temp / "cache"),
-                    "TEST_BACKEND_ARCHIVE": str(
-                        ROOT / "packages" / f"otterrip-backend-v{version.group(1)}.tar.gz"
-                    ),
+                    "TEST_BACKEND_ARCHIVE": str(ROOT / "packages" / f"otterrip-backend-v{version.group(1)}.tar.gz"),
                 }
             )
             result = subprocess.run(

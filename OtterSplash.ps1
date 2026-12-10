@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env pwsh
 # ═════════════════════════════════════════════════════════════════════════════
-#  OtterSplash v8.0.0 — Windows PowerShell Edition
+#  OtterSplash v8.0.1 — Windows PowerShell Edition
 #  Descargador de audio + letras con backend Python (lib/otterrip_core)
 #  Compatible con Windows 10/11 (PowerShell 5.1+ / PowerShell 7+)
 #  ⚠ Este archivo debe guardarse UTF-8 con BOM y finales de línea CRLF.
@@ -28,12 +28,12 @@ try {
 # ─── Banner de inicio inmediato ────────────────────────────────────────────
 Write-Host ""
 Write-Host "╔═══════════════════════════════════════════════════════════════════╗"
-Write-Host "║  🦦 OTTER SPLASH v8.0.0 — Iniciando...                          ║"
+Write-Host "║  🦦 OTTER SPLASH v8.0.1 — Iniciando...                          ║"
 Write-Host "╚═══════════════════════════════════════════════════════════════════╝"
 Write-Host ""
 
 # ─── Version y rutas ───────────────────────────────────────────────────────
-$script:OTTERRIP_VERSION = '8.0.0'
+$script:OTTERRIP_VERSION = '8.0.1'
 $script:APP_NAME = 'OtterSplash'
 $script:SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Definition
 # PowerShell 5.1 puede resolver mal $MyInvocation.MyCommand.Definition cuando
@@ -1071,7 +1071,7 @@ function Ensure-Backend {
 
     # 1) Paquete exacto de la version actual en packages\.
     # 2) Si no existe, tar.gz de la raiz, eligiendo por version semantica
-    #    (no por orden alfabetico: v7.3.4 < v8.0.0).
+    #    (no por orden alfabetico: v7.3.4 < v8.0.1).
     $archive = $null
     $packagesDir = Join-Path $SCRIPT_DIR 'packages'
     $preferred = Join-Path $packagesDir ("otterrip-backend-v$OTTERRIP_VERSION.tar.gz")

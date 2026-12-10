@@ -242,18 +242,12 @@ def run_fix_metadata(args) -> int:
                     break
 
         title = tags.get("title", "") or str(info.get("title", "") or "")
-        artist = tags.get("artist", "") or str(
-            info.get("artist") or info.get("uploader") or info.get("creator") or ""
-        )
+        artist = tags.get("artist", "") or str(info.get("artist") or info.get("uploader") or info.get("creator") or "")
         album = tags.get("album", "") or str(info.get("album", "") or "")
         cleaned = _clean_title(title) if title else ""
 
-        if (
-            cleaned or artist or album
-        ) and (
-            cleaned != tags.get("title", "")
-            or artist != tags.get("artist", "")
-            or album != tags.get("album", "")
+        if (cleaned or artist or album) and (
+            cleaned != tags.get("title", "") or artist != tags.get("artist", "") or album != tags.get("album", "")
         ):
             _set_tags(
                 audio,

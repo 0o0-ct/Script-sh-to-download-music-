@@ -172,9 +172,7 @@ class StateDB:
         self._run_migration("legacy_lyrics_cache_files", self._migrate_lyrics_cache_files)
 
     def _migration_done(self, name: str) -> bool:
-        row = self._conn.execute(
-            "SELECT 1 FROM schema_migrations WHERE name = ?", (name,)
-        ).fetchone()
+        row = self._conn.execute("SELECT 1 FROM schema_migrations WHERE name = ?", (name,)).fetchone()
         return row is not None
 
     def _run_migration(self, name: str, fn) -> bool:

@@ -955,9 +955,7 @@ class _LyricsProgress:
         pct = min(100, self.done * 100 // self.total)
         filled = pct * 24 // 100
         bar = "█" * filled + "░" * (24 - filled)
-        self._stream.write(
-            f"\r\033[K  Letras [{bar}] {pct:3d}% ({self.done}/{self.total}) ✔{self.found}"
-        )
+        self._stream.write(f"\r\033[K  Letras [{bar}] {pct:3d}% ({self.done}/{self.total}) ✔{self.found}")
         self._stream.flush()
 
     def line(self, msg: str) -> None:
@@ -1149,10 +1147,7 @@ async def _process_file(
             _emit_line(f"    · {note}")
         if word_report and word_report.lines_done:
             best.lrc = serialize_enhanced_lrc(elrc)
-            best.lines = [
-                (el.line_ms, el.raw_text or " ".join(w.text for w in el.words))
-                for el in elrc.lines
-            ]
+            best.lines = [(el.line_ms, el.raw_text or " ".join(w.text for w in el.words)) for el in elrc.lines]
             best.kind = "word"
 
     # Apply stored offset override (from interactive adjustment)
@@ -1241,9 +1236,13 @@ async def _process_file(
                         elrc_path = fpath.with_suffix(".elrc")
                         if best.lrc:
                             elrc_path.write_text(best.lrc, encoding="utf-8")
-                    _emit_line(f"  ✔ {fpath.name} — letra {best.kind} + {lrc_path.name} (conf={best.confidence:.2f}, origen={best.source})")
+                    _emit_line(
+                        f"  ✔ {fpath.name} — letra {best.kind} + {lrc_path.name} (conf={best.confidence:.2f}, origen={best.source})"
+                    )
                 except Exception:
-                    _emit_line(f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})")
+                    _emit_line(
+                        f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})"
+                    )
             else:
                 _emit_line(f"  ✔ {fpath.name} — letra {best.kind} (conf={best.confidence:.2f}, origen={best.source})")
         else:
@@ -1342,9 +1341,7 @@ def run_lyrics(args) -> int:
     _ALIGN_NOTE_COUNTS.clear()
 
     global _LYRICS_PROGRESS
-    _LYRICS_PROGRESS = (
-        _LyricsProgress(len(files), sys.stderr) if getattr(args, "progress", False) else None
-    )
+    _LYRICS_PROGRESS = _LyricsProgress(len(files), sys.stderr) if getattr(args, "progress", False) else None
     try:
         results = asyncio.run(
             _process_files_concurrently(

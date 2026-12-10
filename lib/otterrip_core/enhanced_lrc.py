@@ -421,7 +421,7 @@ def align_words_in_place(elrc: EnhancedLrc, audio_path: str):
         for w, t in zip(el.words, timings):
             w.start_ms = t.start_ms
             w.end_ms = t.end_ms
-        for t in timings[len(el.words):]:
+        for t in timings[len(el.words) :]:
             el.words.append(WordSpan(text=t.text, start_ms=t.start_ms, end_ms=t.end_ms))
         if el.words:
             el.raw_text = el.raw_text or " ".join(w.text for w in el.words)

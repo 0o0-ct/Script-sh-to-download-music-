@@ -3,14 +3,17 @@
 #  OtterRip v8.0 — Descargador de audio + letras
 #  Basado en OtterRip v7.0 (misma filosofía y licencia)
 #
-#  Novedades v7.2 (ver README.md y CHANGELOG.md):
+#  Novedades v8.0 (ver README.md y CHANGELOG.md):
 #   · Entorno virtual aislado (sin --break-system-packages)
 #   · Verificación real de integridad tras cada descarga
 #   · Sesiones persistentes y recuperables tras interrupciones
 #   · Reintentos acotados y clasificación de errores
 #   · Cola de descargas, biblioteca, reparador, letras avanzadas,
 #     conversor de audio local y diagnóstico
-#   · Lógica de archivos en Python testeable (lib/otterrip_core)
+#   · Lógica de archivos en Python testeable (lib/otterrip_core):
+#     clean_names, query_clean, download_engine, post_process, normalize,
+#     cover_art, aligner, musicbrainz, state_db, playlist_manager,
+#     subscriptions, ytdlp_manager, doctor, CLI y adaptadores de letras
 # ═══════════════════════════════════════════════════════════════
 set -Eeuo pipefail
 
@@ -140,6 +143,50 @@ log_debug() {
 	printf '[debug] %s\n' "$*" >&2
 }
 
+# Sustitución literal (sin regex) para no interpretar rutas con caracteres raros.
+replace_literal() {
+	local text="${1-}" needle="${2-}" replacement="${3-}"
+	[[ -n "$needle" ]] || {
+		printf '%s' "$text"
+		return 0
+	}
+	printf '%s' "${text//"$needle"/"$replacement"}"
+}
+
+# Enmascara credenciales de proxy (usuario:clave@) en cualquier texto.
+# El '*' se excluye del patrón para no volver a enmascarar lo ya oculto.
+mask_secrets() {
+	local text="${1-}" match=""
+	while [[ "$text" =~ ([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]*]+@ ]]; do
+		match="${BASH_REMATCH[0]}"
+		text="${text/"$match"/"${BASH_REMATCH[1]}***@"}"
+	done
+	printf '%s' "$text"
+}
+
+mask_proxy_url() { mask_secrets "${1-}"; }
+
+# Texto apto para un informe: oculta proxy, ruta de cookies y $HOME.
+mask_report_text() {
+	local text="${1-}"
+	text="$(replace_literal "$text" "${COOKIES_FILE:-}" "<ruta-de-cookies>")"
+	text="$(replace_literal "$text" "$HOME" "~")"
+	mask_secrets "$text"
+}
+
+# --debug: activa xtrace, pero filtrando credenciales de proxy también ahí.
+enable_xtrace_masked() {
+	local fd=""
+	exec {fd}> >(
+		set +x
+		while IFS= read -r xline; do
+			printf '%s\n' "$(mask_secrets "$xline")" >&2
+		done
+	)
+	BASH_XTRACEFD="$fd"
+	set -x
+}
+
 # Vuelca el estado interno del script (solo con --debug).
 dump_state() {
 	((VERBOSITY >= 2)) || return 0
@@ -149,7 +196,7 @@ dump_state() {
 		printf '[debug] perfil=%s formato=%s calidad=%s\n' "$PROFILE" "$AFMT" "$AQ"
 		printf '[debug] workers=%s duración=%s-%s\n' "$PARALLEL_JOBS" "$DUR_MIN" "$DUR_MAX"
 		printf '[debug] destino=%s\n' "${LAST_DOWNLOAD_FOLDER:-}"
-		printf '[debug] proxy=%s cookies=%s\n' "${OTTERRIP_PROXY:-ninguno}" "${COOKIES_BROWSER:-${COOKIES_FILE:-ninguno}}"
+		printf '[debug] proxy=%s cookies=%s\n' "$(mask_proxy_url "${OTTERRIP_PROXY:-ninguno}")" "${COOKIES_BROWSER:-${COOKIES_FILE:-ninguno}}"
 		printf '[debug] python=%s yt-dlp=%s\n' "${PYBIN:-}" "${YTDLP_BIN:-}"
 	} >&2
 	return 0
@@ -715,8 +762,11 @@ QUEUE_TASK_ID=""
 QUEUE_ACTIVE_TASK=""
 
 # ── Estado de ejecución (flags de CLI) ─────────────────────────
-DRY_RUN=false                                            # --dry-run: muestra el plan sin descargar nada
-VERBOSITY=0                                              # 0 normal · 1 --verbose · 2 --debug
+DRY_RUN=false # --dry-run: muestra el plan sin descargar nada
+VERBOSITY=0   # 0 normal · 1 --verbose · 2 --debug
+# --auto-install / OTTERRIP_AUTO_INSTALL=1: auto-acepta solo prompts de instalación.
+AUTO_INSTALL=false
+[[ "${OTTERRIP_AUTO_INSTALL:-0}" == "1" || "${OTTERRIP_AUTO_INSTALL:-}" == "true" ]] && AUTO_INSTALL=true
 OTTERRIP_PROXY="${OTTERRIP_PROXY:-}"                     # Proxy para yt-dlp (http/https/socks)
 OTTERRIP_NOTIFY="${OTTERRIP_NOTIFY:-true}"               # Notificación de escritorio al terminar
 OTTERRIP_CHECK_UPDATES="${OTTERRIP_CHECK_UPDATES:-true}" # Aviso de versión nueva
@@ -1027,6 +1077,16 @@ confirm() {
 	esac
 }
 
+# Igual que confirm(), pero SOLO para preguntas de instalación/dependencias.
+# --auto-install no auto-acepta acciones destructivas ni cambios de configuración.
+confirm_install() {
+	if [[ "$AUTO_INSTALL" == "true" ]]; then
+		echo "  · Instalación automática (--auto-install): ${1-}"
+		return 0
+	fi
+	confirm "$@"
+}
+
 # Pide una ruta existente. Resultado en ASKED_PATH (vacío = cancelar).
 ASKED_PATH=""
 ask_path() {
@@ -1105,6 +1165,10 @@ apply_quality_choice() {
 	return 0
 }
 
+# Formatos de salida válidos del backend (apply_quality_choice, opciones 1-8).
+# Lista única para no olvidar opus/wav/original al recuperar sesiones.
+VALID_DOWNLOAD_FORMATS=(mp3 m4a flac original opus wav)
+
 is_bool() { [[ "${1-}" == "true" || "${1-}" == "false" ]]; }
 
 # ── Esquema de configuración ───────────────────────────────────
@@ -1161,6 +1225,24 @@ CONFIG_KEYS=(
 	COOKIES_FILE OTTERRIP_PROXY OTTERRIP_NOTIFY OTTERRIP_CHECK_UPDATES
 	NORMALIZE_VOLUME NORMALIZE_MODE KEEP_VIDEO_THUMBNAIL
 )
+
+# Aplica los valores por defecto del esquema a las variables aún no definidas.
+# Sin archivo de config, load_config no corre y claves nuevas (p. ej.
+# NORMALIZE_VOLUME) quedaban sin asignar bajo `set -u` al post-procesar.
+apply_config_defaults() {
+	local key="" entry="" rest="" spec="" def=""
+	for key in "${CONFIG_KEYS[@]}"; do
+		[[ -n "${!key+x}" ]] && continue
+		entry="${CONFIG_SCHEMA[$key]:-}"
+		[[ -n "$entry" ]] || continue
+		rest="${entry#*:}"
+		spec="${rest%%:*}"
+		def="${rest#*:}"
+		[[ -n "$def" ]] || continue
+		printf -v "$key" '%s' "$def"
+	done
+	return 0
+}
 
 # Valida un valor contra el esquema. Devuelve 0 si el valor es aceptable.
 # @brief Valida un valor de configuración contra el esquema.
@@ -1429,7 +1511,7 @@ create_venv() {
 		echo "  ${YELLOW}⚠${NC} Falta el módulo venv/ensurepip de Python."
 		local pkg=""
 		pkg="$(pkg_names_for "$(detect_pkg_manager 2>/dev/null || true)" python-venv)"
-		if confirm "¿Instalar '$pkg' ahora (requiere permisos de administrador)?"; then
+		if confirm_install "¿Instalar '$pkg' ahora (requiere permisos de administrador)?"; then
 			# shellcheck disable=SC2086  # puede ser más de un paquete
 			pkg_install $pkg || true
 		fi
@@ -1498,6 +1580,30 @@ find_ytdlp() {
 	fi
 }
 
+# Actualiza yt-dlp en el venv de OtterRip (sin tocar el Python del sistema).
+# Devuelve 0 si, tras la actualización, el yt-dlp del venv responde.
+update_ytdlp_venv() {
+	local v=""
+	if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+		echo "  ${RED}✘${NC} El venv de OtterRip no existe ($VENV_DIR)."
+		return 1
+	fi
+	echo "  ${YELLOW}⚙${NC} Actualizando yt-dlp en el venv de OtterRip..."
+	venv_pip_install "yt-dlp[default]" || {
+		echo "  ${RED}✘${NC} No se pudo actualizar yt-dlp en el venv."
+		return 1
+	}
+	YTDLP_BIN="$VENV_DIR/bin/yt-dlp"
+	export YTDLP_BIN
+	v="$("$YTDLP_BIN" --version 2>/dev/null | head -n1 || true)"
+	if [[ -z "$v" ]]; then
+		echo "  ${RED}✘${NC} yt-dlp del venv no responde tras la actualización."
+		return 1
+	fi
+	echo "  ${GREEN}✔${NC} yt-dlp $v (actualizado en el venv de OtterRip)"
+	return 0
+}
+
 ensure_ytdlp() {
 	YTDLP_BIN="$(find_ytdlp)"
 	if [[ -z "$YTDLP_BIN" ]]; then
@@ -1531,6 +1637,19 @@ ensure_ytdlp() {
 	ytv_clean="$(printf '%s' "$ytv" | grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}' | head -n1 || true)"
 	if [[ -n "$ytv_clean" ]] && version_gt "$YTDLP_MIN_VERSION" "$ytv_clean"; then
 		echo "  ${RED}✘${NC} yt-dlp $ytv es demasiado antiguo (mínimo: $YTDLP_MIN_VERSION)."
+		# Si es el yt-dlp de nuestro venv, podemos actualizarlo nosotros.
+		if [[ "$YTDLP_BIN" == "$VENV_DIR/bin/yt-dlp" ]] &&
+			confirm_install "¿Actualizar yt-dlp en el venv de OtterRip ahora?"; then
+			if update_ytdlp_venv; then
+				ytv="$(ytdlp --version 2>/dev/null | head -n1 || true)"
+				ytv_clean="$(printf '%s' "$ytv" | grep -oE '[0-9]{4}\.[0-9]{2}\.[0-9]{2}' | head -n1 || true)"
+				if [[ -n "$ytv_clean" ]] && ! version_gt "$YTDLP_MIN_VERSION" "$ytv_clean"; then
+					return 0
+				fi
+			fi
+			echo "  ${RED}✘${NC} yt-dlp sigue siendo demasiado antiguo tras la actualización."
+			return 1
+		fi
 		echo "    Actualiza desde el menú de diagnóstico (Diagnóstico → 2) o ejecuta:"
 		echo "    pip install --user --upgrade 'yt-dlp[default]'"
 		return 1
@@ -1542,7 +1661,8 @@ ensure_ytdlp() {
 # Ejecuta yt-dlp. Con --verbose muestra el comando completo antes de lanzarlo.
 ytdlp() {
 	if ((VERBOSITY >= 1)); then
-		printf '[yt-dlp] %s\n' "$(printf '%q ' "$@")" >&2
+		# Nunca filtrar credenciales del proxy en --verbose.
+		printf '[yt-dlp] %s\n' "$(mask_secrets "$(printf '%q ' "$@")")" >&2
 	fi
 	if [[ -n "${YTDLP_BIN:-}" ]]; then
 		"$YTDLP_BIN" "$@"
@@ -1782,7 +1902,7 @@ install_deps() {
 	echo -e "\n${BOLD}${CYAN}══ Verificando dependencias ══${NC}\n"
 
 	if ! command -v python3 >/dev/null 2>&1; then
-		if confirm "python3 no está instalado. ¿Instalarlo ahora?"; then
+		if confirm_install "python3 no está instalado. ¿Instalarlo ahora?"; then
 			# shellcheck disable=SC2046
 			pkg_install $(pkg_names_for "$(detect_pkg_manager 2>/dev/null || true)" python3) || true
 		fi
@@ -1801,7 +1921,7 @@ install_deps() {
 
 	if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
 		echo "  ${YELLOW}⚠${NC} ffmpeg/ffprobe no encontrados."
-		if confirm "¿Instalar ffmpeg ahora (requiere permisos de administrador)?"; then
+		if confirm_install "¿Instalar ffmpeg ahora (requiere permisos de administrador)?"; then
 			pkg_install ffmpeg || pkg_install ffmpeg-free || true
 		fi
 	fi
@@ -1851,25 +1971,27 @@ install_deps() {
 check_dev_tools() {
 	[[ -t 1 ]] || return 0
 	local -a missing=()
-	local -a found=()
+	# "found_tools" (no "found") para no colisionar con el boolean "found"
+	# de recover_sessions: shellcheck lo tomaba como array reasignado a string.
+	local -a found_tools=()
 
 	# ShellCheck: análisis estático de scripts Bash
 	if command -v shellcheck >/dev/null 2>&1; then
-		found+=("shellcheck")
+		found_tools+=("shellcheck")
 	else
 		missing+=("shellcheck")
 	fi
 
 	# Bats: framework de pruebas para scripts Bash
 	if command -v bats >/dev/null 2>&1; then
-		found+=("bats")
+		found_tools+=("bats")
 	else
 		missing+=("bats")
 	fi
 
 	# Pytest: framework de pruebas para Python (complementa unittest)
 	if "$PYBIN" -m pytest --version >/dev/null 2>&1; then
-		found+=("pytest")
+		found_tools+=("pytest")
 	else
 		missing+=("pytest")
 	fi
@@ -1878,7 +2000,7 @@ check_dev_tools() {
 
 	echo -e "\n${BOLD}${CYAN}══ Herramientas de desarrollo recomendadas ══${NC}\n"
 
-	local tool="" hint=""
+	local tool=""
 	for tool in "${missing[@]}"; do
 		case "$tool" in
 		shellcheck)
@@ -1898,7 +2020,7 @@ check_dev_tools() {
 		esac
 	done
 
-	if confirm "¿Instalar las herramientas de desarrollo faltantes ahora?"; then
+	if confirm_install "¿Instalar las herramientas de desarrollo faltantes ahora?"; then
 		local tool=""
 		for tool in "${missing[@]}"; do
 			case "$tool" in
@@ -1916,10 +2038,10 @@ check_dev_tools() {
 		done
 	fi
 
-	if ((${#found[@]})); then
+	if ((${#found_tools[@]})); then
 		echo -e "\n  ${GREEN}✔${NC} Herramientas disponibles: $(
 			IFS=', '
-			echo "${found[*]}"
+			echo "${found_tools[*]}"
 		)"
 	fi
 
@@ -2788,7 +2910,7 @@ menu() {
 		fi
 		printf '  %sDestino:%s     %s\n' "$BOLD" "$NC" "$dest"
 		if [[ -n "$OTTERRIP_PROXY" ]]; then
-			printf '  %sProxy:%s      %s\n' "$BOLD" "$NC" "$OTTERRIP_PROXY"
+			printf '  %sProxy:%s      %s\n' "$BOLD" "$NC" "$(mask_proxy_url "$OTTERRIP_PROXY")"
 		fi
 		echo ""
 		echo -e "  ${CYAN} 1)${NC} Descargar audio"
@@ -2864,7 +2986,7 @@ menu_proxy() {
 	echo -e "${BOLD}${CYAN}══ Proxy de red ══${NC}\n"
 	echo -e "  Proxy usado por yt-dlp para todas las peticiones."
 	echo -e "  Formatos: http:// · https:// · socks4:// · socks5://\n"
-	printf '  %sActual:%s %s\n\n' "$BOLD" "$NC" "${OTTERRIP_PROXY:-ninguno}"
+	printf '  %sActual:%s %s\n\n' "$BOLD" "$NC" "$(mask_proxy_url "${OTTERRIP_PROXY:-ninguno}")"
 	local raw="" value=""
 	read -rp "  URL del proxy (Enter=desactivar): " raw || return 0
 	raw="$(trim_input "$(strip_wrapping_quotes "$raw")")"
@@ -2876,7 +2998,7 @@ menu_proxy() {
 	fi
 	if value="$(normalize_proxy "$raw")"; then
 		OTTERRIP_PROXY="$value"
-		msg_ok "Proxy: $OTTERRIP_PROXY"
+		msg_ok "Proxy: $(mask_proxy_url "$OTTERRIP_PROXY")"
 	else
 		msg_err "Proxy no válido. Debe ser http://, https://, socks4:// o socks5://"
 	fi
@@ -3086,7 +3208,7 @@ menu_cookies() {
 					n_yt="$(grep -ci 'youtube\.com' "$probe" 2>/dev/null || echo 0)"
 					rm -f -- "$probe"
 				fi
-				if [[ "$n_yt" =~ ^[0-9]+$ ]] && (( n_yt == 0 )); then
+				if [[ "$n_yt" =~ ^[0-9]+$ ]] && ((n_yt == 0)); then
 					msg_warn "Ese navegador NO tiene cookies de YouTube."
 					echo -e "    ${DIM}Inicia sesión en youtube.com con ese perfil y vuelve a elegirlo.${NC}"
 					sleep 2
@@ -3296,7 +3418,7 @@ menu_lyrics() {
 			if [[ "$SYNCEDLYRICS_AVAILABLE" == "true" ]]; then
 				echo -e "  ${GREEN}✔ syncedlyrics ya está instalado.${NC}"
 				sleep 0.8
-			elif confirm "¿Instalar dependencias de letras en el entorno aislado de OtterRip?"; then
+			elif confirm_install "¿Instalar dependencias de letras en el entorno aislado de OtterRip?"; then
 				echo -e "  ${YELLOW}⚙${NC} Instalando dependencias de letras..."
 				if [[ "$PYBIN" != "$VENV_DIR/bin/python" ]]; then
 					if create_venv; then
@@ -3418,7 +3540,7 @@ menu_lyrics() {
 			if [[ "$LIBROSA_AVAILABLE" == "true" ]]; then
 				echo -e "  ${GREEN}✔ El motor de auto-corrección (librosa) ya está instalado.${NC}"
 				sleep 0.8
-			elif confirm "¿Instalar el motor de auto-corrección (librosa, ~60 MB) en el entorno aislado de OtterRip?"; then
+			elif confirm_install "¿Instalar el motor de auto-corrección (librosa, ~60 MB) en el entorno aislado de OtterRip?"; then
 				echo -e "  ${YELLOW}⚙${NC} Instalando el motor de auto-corrección..."
 				if [[ "$PYBIN" != "$VENV_DIR/bin/python" ]]; then
 					if create_venv; then
@@ -3953,6 +4075,13 @@ post_process_session() {
 	# session.final y session.verified, para que el paso de letras encuentre
 	# los archivos ya renombrados.
 	clean_filenames "$dest" "$session_final" "$verified"
+
+	# Conservar la miniatura del vídeo como portada (opción de configuración).
+	# Por defecto es false: sin cambios para quien no la activa.
+	if [[ "${KEEP_VIDEO_THUMBNAIL:-false}" == "true" && -f "$verified" ]]; then
+		echo -e "  ${YELLOW}⚙${NC} Conservando la miniatura del vídeo como portada..."
+		py_core post-process "$dest" --keep-thumbnail --session "$verified" || true
+	fi
 
 	if [[ "$FETCH_LYRICS" == "true" ]]; then
 		echo -e "  ${YELLOW}⚙${NC} Buscando e incrustando letras (${JOB_OK} en cola)..."
@@ -4497,11 +4626,16 @@ _run_engine_download() {
 			;;
 		summary)
 			# El resumen del motor es la cuenta autoritativa final.
-			ev_num="$(_engine_json_num ok)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_ok="$ev_num"
-			ev_num="$(_engine_json_num errors)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_errors="$ev_num"
-			ev_num="$(_engine_json_num skipped)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_skipped="$ev_num"
-			ev_num="$(_engine_json_num cancelled)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && engine_cancelled="$ev_num"
-			ev_num="$(_engine_json_num total)"; [[ "$ev_num" =~ ^[0-9]+$ ]] && ((ev_num > 0)) && total_items="$ev_num"
+			ev_num="$(_engine_json_num ok)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && engine_ok="$ev_num"
+			ev_num="$(_engine_json_num errors)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && engine_errors="$ev_num"
+			ev_num="$(_engine_json_num skipped)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && engine_skipped="$ev_num"
+			ev_num="$(_engine_json_num cancelled)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && engine_cancelled="$ev_num"
+			ev_num="$(_engine_json_num total)"
+			[[ "$ev_num" =~ ^[0-9]+$ ]] && ((ev_num > 0)) && total_items="$ev_num"
 			draw_bar
 			;;
 		esac
@@ -4627,11 +4761,11 @@ _download_job_body() {
 		printf '  %sDuración:%s >%ss y ≤ %ss\n' "$BOLD" "$NC" "$DUR_MIN" "$DUR_MAX"
 		printf '  %sWorkers:%s  %s\n' "$BOLD" "$NC" "$PARALLEL_JOBS"
 		printf '  %sLetras:%s  %s\n' "$BOLD" "$NC" "$([[ "$FETCH_LYRICS" == "true" ]] && echo activas || echo desactivadas)"
-		[[ -n "$OTTERRIP_PROXY" ]] && printf '  %sProxy:%s   %s\n' "$BOLD" "$NC" "$OTTERRIP_PROXY"
+		[[ -n "$OTTERRIP_PROXY" ]] && printf '  %sProxy:%s   %s\n' "$BOLD" "$NC" "$(mask_proxy_url "$OTTERRIP_PROXY")"
 		printf '  %sFlags:%s\n' "$BOLD" "$NC"
 		local f=""
 		for f in "${COMMON_FLAGS[@]}"; do
-			printf '    %s\n' "$f"
+			printf '    %s\n' "$(mask_secrets "$f")"
 		done
 		JOB_STATUS="ok"
 		JOB_TOTAL=1
@@ -4956,7 +5090,15 @@ recover_sessions() {
 		n="$(count_lines "$merged")"
 		dest="$(sed -n 's/^DEST=//p' "$d/meta.env" 2>/dev/null | head -n1)"
 		fmt="$(sed -n 's/^AFMT=//p' "$d/meta.env" 2>/dev/null | head -n1)"
-		case "$fmt" in mp3 | flac | m4a) ;; *) fmt="$AFMT" ;; esac
+		# Aceptar todos los formatos válidos (antes opus/wav/original se pisaban).
+		local known_fmt="" fmt_is_valid=false
+		for known_fmt in "${VALID_DOWNLOAD_FORMATS[@]}"; do
+			if [[ "$fmt" == "$known_fmt" ]]; then
+				fmt_is_valid=true
+				break
+			fi
+		done
+		[[ "$fmt_is_valid" == "true" ]] || fmt="$AFMT"
 		echo -e "  ${YELLOW}⚠${NC} Sesión interrumpida: ${n} pista(s) sin postprocesar → ${dest:-?}"
 		if [[ -z "$dest" || ! -d "$dest" ]]; then
 			echo -e "    ${DIM}El destino ya no existe; se conserva la sesión en $d${NC}"
@@ -5368,7 +5510,7 @@ menu_diagnostics() {
 			pause_enter
 			;;
 		2)
-			if confirm "¿Actualizar yt-dlp en el venv de OtterRip?"; then
+			if confirm_install "¿Actualizar yt-dlp en el venv de OtterRip?"; then
 				if [[ "$PYBIN" != "$VENV_DIR/bin/python" ]]; then
 					create_venv && PYBIN="$VENV_DIR/bin/python" &&
 						{ libs_ok_for "$PYBIN" || venv_pip_install -r "$REQUIREMENTS_FILE"; }
@@ -5571,20 +5713,102 @@ Uso: $(basename "$0") [opción | URL [carpeta_destino]]
   --batch <archivo>       procesa una lista de URLs (una por línea, "#" = comentario)
   --proxy <url>           usa un proxy (http/https/socks4/socks5) en esta ejecución
   --dry-run               muestra el plan de descarga sin descargar nada
+  --auto-install          instala dependencias sin preguntas (python3/ffmpeg pueden pedir sudo)
   --verbose               muestra los comandos completos de yt-dlp
   --debug                 traza de depuración (set -x) y no borra temporales
   --history               muestra el historial de descargas
   --clear-history [modo]  limpia el historial (modo: all|failed|partial|archives)
   --doctor               diagnóstico del sistema (puede descargar el backend)
+  --doctor --report [f]  informe en texto para un issue (secretos ocultos; f=archivo)
+  --update-ytdlp         actualiza yt-dlp en el venv de OtterRip sin abrir el menú
+  --completions <shell>  imprime autocompletado (bash|zsh|fish), sin instalar nada
   --queue-run            procesa la cola de descargas sin menús
   --check-deps           fuerza verificación completa de dependencias (ignora caché)
   --version              muestra la versión
   --help                 esta ayuda
 
-Variables: OTTERRIP_DOWNLOADS, PARALLEL_JOBS, OTTERRIP_ASSUME_YES=1, OTTERRIP_YTDLP,
+Variables: OTTERRIP_DOWNLOADS, PARALLEL_JOBS, OTTERRIP_ASSUME_YES=1, OTTERRIP_AUTO_INSTALL=1,
+  OTTERRIP_YTDLP,
   OTTERRIP_COOKIES_BROWSER, OTTERRIP_COOKIES_FILE, OTTERRIP_PROXY, OTTERRIP_NOTIFY,
   OTTERRIP_CHECK_UPDATES
 EOF
+}
+
+# Imprime un script de autocompletado para la shell indicada. No instala nada.
+print_completions() {
+	local shell="${1-}" flags subs=""
+	flags="--dry-run --verbose --debug --history --clear-history --doctor --report --queue-run --check-deps --add --enqueue --batch --proxy --update-ytdlp --completions --version --help -V -h -q -j --quality --jobs --no-lyrics --cookies-from-browser --cookies"
+	subs="clean-names fix-metadata lyrics lyrics-manage lyrics-overrides queue state-db library doctor playlist subscriptions post-process detect-url verify-session merge-sessions classify-log organize repair normalize convert dashboard"
+	case "$shell" in
+	bash)
+		cat <<EOF
+_otterrip_completion() {
+    local cur="\${COMP_WORDS[COMP_CWORD]}"
+    COMPREPLY=( \$(compgen -W "$flags $subs" -- "\$cur") )
+}
+complete -F _otterrip_completion otterrip
+EOF
+		;;
+	zsh)
+		cat <<EOF
+#compdef otterrip
+_arguments '*: :(($flags $subs))'
+EOF
+		;;
+	fish)
+		cat <<EOF
+complete -c otterrip -f
+for word in $flags $subs
+    complete -c otterrip -n '__fish_use_subcommand' -a "\$word"
+end
+EOF
+		;;
+	*)
+		msg_err "Shell no soportada: $shell (usa bash, zsh o fish)"
+		return 2
+		;;
+	esac
+	return 0
+}
+
+# Escribe un informe de texto para pegar en un issue, con secretos ocultos.
+# $1 = archivo de salida (vacío → stdout); $2 = salida capturada de doctor.
+write_doctor_report() {
+	local out="${1:-/dev/stdout}" doctor_out="${2-}" backend_ver="" pyver="" ytv="" line=""
+	backend_ver="$(cat "$LIB_DIR/otterrip_core/VERSION" 2>/dev/null || printf '?')"
+	pyver="$("$PYBIN" --version 2>&1 || true)"
+	if [[ -n "${YTDLP_BIN:-}" && -x "$YTDLP_BIN" ]]; then
+		ytv="$("$YTDLP_BIN" --version 2>/dev/null | head -n1 || true)"
+	else
+		ytv="no disponible"
+	fi
+	{
+		printf 'OtterRip — informe de diagnóstico\n'
+		printf '=================================\n\n'
+		printf 'Fecha (UTC): %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+		printf 'OtterRip: %s (backend %s)\n' "$OTTERRIP_VERSION" "$backend_ver"
+		printf 'Bash: %s\n' "$BASH_VERSION"
+		printf 'Python: %s (%s)\n' "$pyver" "$(mask_report_text "${PYBIN:-?}")"
+		printf 'yt-dlp: %s\n' "$ytv"
+		printf 'Sistema: %s\n' "$(mask_report_text "$(uname -a 2>/dev/null || true)")"
+		printf 'Proxy: %s\n' "$(mask_proxy_url "${OTTERRIP_PROXY:-ninguno}")"
+		if [[ -n "${COOKIES_FILE:-}" ]]; then
+			printf 'Cookies: archivo (ruta oculta)\n'
+		elif [[ -n "${COOKIES_BROWSER:-}" ]]; then
+			printf 'Cookies: navegador %s\n' "$(mask_report_text "$COOKIES_BROWSER")"
+		else
+			printf 'Cookies: ninguno\n'
+		fi
+		printf 'Config: FETCH_LYRICS=%s LYRICS_MODE=%s QUALITY_CHOICE=%s\n' \
+			"${FETCH_LYRICS:-?}" "${LYRICS_MODE:-?}" "${QUALITY_CHOICE:-?}"
+		printf '\n--- Salida de doctor ---\n'
+		if [[ -f "$doctor_out" ]]; then
+			while IFS= read -r line || [[ -n "$line" ]]; do
+				printf '%s\n' "$(mask_report_text "$line")"
+			done <"$doctor_out"
+		fi
+	} >"$out"
+	return 0
 }
 
 # Para --doctor y pruebas: elige intérprete sin instalar nada.
@@ -5597,6 +5821,9 @@ select_python_readonly() {
 }
 
 main() {
+	# Defaults del esquema antes de usar cualquier clave (config puede no existir).
+	apply_config_defaults
+
 	# La plantilla de sesión nunca debe venir corrupta de una config externa.
 	validate_session_template "$SESSION_PRINT_TEMPLATE" ||
 		SESSION_PRINT_TEMPLATE="$SESSION_PRINT_TEMPLATE_DEFAULT"
@@ -5607,6 +5834,7 @@ main() {
 	for garg in "$@"; do
 		case "$garg" in
 		--dry-run) DRY_RUN=true ;;
+		--auto-install) AUTO_INSTALL=true ;;
 		--verbose) VERBOSITY=1 ;;
 		--debug) VERBOSITY=2 ;;
 		*) gflags+=("$garg") ;;
@@ -5617,7 +5845,7 @@ main() {
 	else
 		set --
 	fi
-	((VERBOSITY >= 2)) && set -x
+	((VERBOSITY >= 2)) && enable_xtrace_masked
 
 	# Bloque 1: opciones sin efectos secundarios (salen inmediatamente).
 	case "${1-}" in
@@ -5640,8 +5868,44 @@ main() {
 			return 1
 		}
 		ensure_backend || return 1
-		py_core doctor --dest "$DOWNLOADS"
-		return $?
+		# --doctor --report [archivo]: informe en texto para un issue.
+		# Sin --report el comportamiento es el de siempre.
+		if [[ "${2-}" != "--report" ]]; then
+			py_core doctor --dest "$DOWNLOADS"
+			return $?
+		fi
+		local report_file="${3-}" doctor_tmp=""
+		[[ "$report_file" != "-" ]] && report_file="$(expand_tilde "$report_file")"
+		if [[ -e "$report_file" && -L "$report_file" ]]; then
+			msg_err "El archivo de informe es un enlace simbólico: $report_file"
+			return 2
+		fi
+		init_runtime_dirs
+		load_config || true
+		doctor_tmp="$(secure_mktemp "$OTTERRIP_STATE_DIR" "otterrip-doctor")" || doctor_tmp=""
+		if [[ -n "$doctor_tmp" ]]; then
+			py_core doctor --dest "$DOWNLOADS" >"$doctor_tmp" 2>&1 || true
+			write_doctor_report "$report_file" "$doctor_tmp"
+			rm -f -- "$doctor_tmp"
+		else
+			write_doctor_report "$report_file" ""
+		fi
+		[[ -n "$report_file" && "$report_file" != "-" ]] &&
+			echo "Informe escrito en: $(mask_report_text "$report_file")"
+		return 0
+		;;
+	--update-ytdlp)
+		init_runtime_dirs
+		if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+			create_venv || return 1
+		fi
+		PYBIN="$VENV_DIR/bin/python"
+		update_ytdlp_venv || return 1
+		return 0
+		;;
+	--completions)
+		print_completions "${2-}" || return $?
+		return 0
 		;;
 	esac
 
@@ -5754,7 +6018,7 @@ main() {
 				shift || true
 				local pvalue=""
 				if ! pvalue="$(normalize_proxy "${1-}")"; then
-					msg_err "Proxy no válido: ${1-} (usa http://, https://, socks5://...)"
+					msg_err "Proxy no válido: $(mask_secrets "${1-}") (usa http://, https://, socks5://...)"
 					return 2
 				fi
 				OTTERRIP_PROXY="$pvalue"

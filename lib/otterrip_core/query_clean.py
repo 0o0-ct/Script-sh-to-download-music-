@@ -333,6 +333,23 @@ def is_suspicious_artist(artist: str) -> bool:
     return bool(_SUSPICIOUS_ARTIST_RE.search(artist))
 
 
+def _strip_known_extension(filename: str) -> str:
+    """Quitar sólo extensiones conocidas, nunca un punto dentro del título.
+
+    Los caller (p. ej. ``clean_names.plan_track_name``) ya pasan el nombre
+    sin extensión.  Un ``rsplit(".", 1)`` ciego recortaba títulos como
+    "The Killers - Mr. Brightside" → "The Killers - Mr".  Importamos
+    ``clean_names`` de forma diferida para evitar el ciclo de imports
+    (ese módulo ya importa ``clean_title`` de aquí).
+    """
+    from otterrip_core.clean_names import ALLOWED_EXTS, container_ext, split_ext
+
+    stem, ext = split_ext(filename)
+    if ext and container_ext(ext).lower() in ALLOWED_EXTS:
+        return stem
+    return filename
+
+
 def parse_filename_for_metadata(
     filename: str,
 ) -> tuple[str, str]:
@@ -346,8 +363,8 @@ def parse_filename_for_metadata(
 
     Returns ``(title, artist)``.
     """
-    # Strip extension
-    stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+    # Strip only *known* extensions ("Mr. Brightside" must keep its dot).
+    stem = _strip_known_extension(filename)
     # Normalise dashes
     norm = stem.replace("–", "-").replace("—", "-")
     parts = [p.strip() for p in norm.split(" - ")]

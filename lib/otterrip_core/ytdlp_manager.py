@@ -281,9 +281,7 @@ def _find_pip() -> Optional[str]:
     # Try python -m pip
     if python:
         try:
-            result = subprocess.run(
-                [python, "-m", "pip", "--version"], capture_output=True, text=True, timeout=10
-            )
+            result = subprocess.run([python, "-m", "pip", "--version"], capture_output=True, text=True, timeout=10)
             if result.returncode == 0:
                 return f"{python} -m pip"
         except (FileNotFoundError, subprocess.TimeoutExpired):

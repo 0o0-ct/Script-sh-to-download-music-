@@ -49,6 +49,7 @@ class _SilentYtdlpLogger:
     def error(self, msg):
         pass
 
+
 # Try to import yt-dlp
 try:
     import yt_dlp
@@ -279,9 +280,7 @@ class DownloadEngine:
             # pueda emparejar el manifiesto con el archivo descargado.
             # artist suele venir vacío en YouTube ("NA - ..." como nombre):
             # uploader/creator son el fallback real del canal.
-            "outtmpl": str(
-                self.dest / "%(artist,uploader,creator)s - %(title)s [%(id)s].%(ext)s"
-            ),
+            "outtmpl": str(self.dest / "%(artist,uploader,creator)s - %(title)s [%(id)s].%(ext)s"),
             "quiet": True,
             # El script dibuja una única barra fija: ningún mensaje de yt-dlp
             # debe mezclarse con los eventos JSON (ni en stdout ni en stderr).
@@ -317,9 +316,7 @@ class DownloadEngine:
             }
             if self.format_profile in ("mp3", "m4a", "opus") and self.quality:
                 # Bitrate target in k (e.g. "320K" -> 320).
-                pp_entry["preferredquality"] = int(
-                    "".join(ch for ch in str(self.quality) if ch.isdigit())
-                )
+                pp_entry["preferredquality"] = int("".join(ch for ch in str(self.quality) if ch.isdigit()))
 
             pp: List[Dict[str, Any]] = [pp_entry]
             if self.embed_thumbnail:
@@ -493,18 +490,9 @@ class DownloadEngine:
             now = time.monotonic()
             with self._progress_lock:
                 last = self._progress_last.get(index)
-                if (
-                    last is not None
-                    and pct_int == last[1]
-                    and now - last[0] < PROGRESS_MIN_INTERVAL
-                ):
+                if last is not None and pct_int == last[1] and now - last[0] < PROGRESS_MIN_INTERVAL:
                     return
-                if (
-                    last is not None
-                    and pct_int != last[1]
-                    and now - last[0] < PROGRESS_MIN_INTERVAL
-                    and pct_int < 100
-                ):
+                if last is not None and pct_int != last[1] and now - last[0] < PROGRESS_MIN_INTERVAL and pct_int < 100:
                     return
                 self._progress_last[index] = (now, pct_int)
             _emit_json(
@@ -616,9 +604,7 @@ class DownloadEngine:
                         # yt-dlp returns None when match_filter rejects the
                         # entry (duration outside the configured band):
                         # that is a skip, not a retryable error.
-                        if entry.duration is not None and not (
-                            self.dur_min <= entry.duration <= self.dur_max
-                        ):
+                        if entry.duration is not None and not (self.dur_min <= entry.duration <= self.dur_max):
                             _emit_json(
                                 {
                                     "type": "finished",

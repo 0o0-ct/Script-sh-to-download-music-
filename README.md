@@ -102,6 +102,13 @@ Para publicar una versión nueva:
    `v${VERSION}` sobre ese commit. La etiqueta debe existir en GitHub para que
    un usuario con solo el script pueda obtener el backend.
 
+El TAR se construye de forma determinista (`tar --sort=name --mtime='@0'
+--owner=0 --group=0 --numeric-owner` + `gzip -n`) y excluye `*.egg-info` y
+cachés, de modo que el mismo contenido produce siempre el mismo SHA-256.
+`bash build_backend.sh --check` compara el TAR publicado con `lib/` y
+`requirements.txt` y avisa de diferencias **sin modificar nada**; en CI se
+ejecuta como aviso no bloqueante.
+
 No apuntes el bootstrapper a `main`: la URL del backend y el digest se fijan por
 versión.
 
@@ -113,17 +120,41 @@ otterrip <URL> [carpeta]                  # descarga directa (código de salida)
 otterrip -q 3 -j 8 --proxy socks5://127.0.0.1:1080 <URL>
 otterrip --batch lista.txt                # una URL por línea ("#" comenta)
 otterrip --dry-run <URL>                  # muestra el plan, no descarga nada
+otterrip --auto-install <URL>             # instala dependencias sin preguntas
 otterrip --verbose <URL>                  # muestra los comandos de yt-dlp
 otterrip --debug <URL>                    # traza y conserva los temporales
 otterrip --history                        # historial de descargas
 otterrip --add <URL>...                   # encola sin abrir el menú
 otterrip --queue-run                      # procesa la cola
 otterrip --check-deps                     # verificación completa de dependencias
+otterrip --doctor --report informe.txt    # informe para un issue (secretos ocultos)
+otterrip --update-ytdlp                   # actualiza yt-dlp en el venv, sin menú
+otterrip --completions bash|zsh|fish      # imprime autocompletado, no instala nada
 ```
+
+`--doctor --report [archivo]` genera un informe en texto con la versión, las
+rutas y la salida de `doctor`. Oculta las credenciales del proxy, la ruta de
+cookies y sustituye `$HOME` por `~`. Si no se indica archivo, imprime por
+stdout.
+
+Las credenciales de proxy (`usuario:clave@`) se enmascaran en menús,
+`--dry-run`, `--verbose` y en la traza de `--debug`; el valor real solo se
+pasa a yt-dlp.
+
+`KEEP_VIDEO_THUMBNAIL=true` (guardado en la configuración) conserva la
+miniatura del vídeo como portada: la post-processor recibe
+`py_core post-process --keep-thumbnail`. Por defecto es `false`.
+
+`--auto-install` (o `OTTERRIP_AUTO_INSTALL=1`) auto-acepta **solo** las preguntas
+de instalación: Python, ffmpeg/ffprobe, dependencias Python del venv, yt-dlp,
+librosa y herramientas de desarrollo. No auto-acepta acciones destructivas ni
+cambios de configuración. Ten en cuenta que instalar `python3` o `ffmpeg` sigue
+requiriendo permisos de administrador (`sudo`, o contraseña si se pide).
 
 Variables de entorno: `OTTERRIP_DOWNLOADS`, `PARALLEL_JOBS`, `OTTERRIP_PROXY`,
 `OTTERRIP_NOTIFY`, `OTTERRIP_CHECK_UPDATES`, `OTTERRIP_ASSUME_YES`,
-`OTTERRIP_YTDLP`, `OTTERRIP_COOKIES_BROWSER` y `OTTERRIP_COOKIES_FILE`.
+`OTTERRIP_YTDLP`, `OTTERRIP_AUTO_INSTALL`, `OTTERRIP_COOKIES_BROWSER` y
+`OTTERRIP_COOKIES_FILE`.
 
 ## Configuración de letras
 

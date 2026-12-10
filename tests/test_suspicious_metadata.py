@@ -107,6 +107,31 @@ class TestParseFilenameForMetadata:
         assert "canción" in title.lower() or "española" in title.lower()
         assert "artista" in artist.lower()
 
+    @pytest.mark.parametrize(
+        "filename,title,artist",
+        [
+            # El caller ya quita la extensión: el punto de "Mr." NO es una extensión.
+            ("The Killers - Mr. Brightside", "Mr. Brightside", "The Killers"),
+            ("The Killers - Mr. Brightside.mp3", "Mr. Brightside", "The Killers"),
+            ("Dr. Dre - Still D.R.E.", "Still D.R.E.", "Dr. Dre"),
+            ("Dr. Dre - Still D.R.E.flac", "Still D.R.E", "Dr. Dre"),
+            # "feat." / "ft." con punto no deben recortarse como extensión.
+            ("Artist - Canción feat. Guest", "Canción", "Artist"),
+            ("Artist - Song ft. Guest.mp3", "Song", "Artist"),
+            # "Vol. 2" conserva el número de volumen.
+            ("Artista - Vol. 2", "Vol. 2", "Artista"),
+            ("Artista - Vol. 2.m4a", "Vol. 2", "Artista"),
+            # Extensiones compuestas siguen reconociéndose.
+            ("Artista - Canción.en.lrc", "Canción", "Artista"),
+            # Un sufijo con punto que NO es extensión conocida se conserva.
+            ("Artista - Canción.part", "Canción.part", "Artista"),
+        ],
+    )
+    def test_dotted_titles_are_not_mistaken_for_extensions(self, filename, title, artist):
+        parsed_title, parsed_artist = parse_filename_for_metadata(filename)
+        assert parsed_title == title
+        assert parsed_artist == artist
+
 
 class TestBuildQueryTermsWithSuspiciousArtist:
     """Test build_query_terms fallback when artist is suspicious."""

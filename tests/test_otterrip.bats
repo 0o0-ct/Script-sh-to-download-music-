@@ -779,3 +779,200 @@ EOF
     run is_http_url 'solo texto'
     [ "$status" -eq 1 ]
 }
+
+# ── KEEP_VIDEO_THUMBNAIL (conexión con post-process) ────────────
+
+@test "KEEP_VIDEO_THUMBNAIL=true pasa --keep-thumbnail a post-process" {
+    local work="$TEST_ROOT/pp"
+    mkdir -p "$work"
+    printf 'id1\n' > "$work/session.final"
+    : > "$work/session.failed"
+    printf '{"file":"%s/cancion.mp3"}\n' "$work" > "$work/session.verified"
+
+    session_to_ids() { printf '%s\n' id1 > "$2"; }
+    py_core() {
+        printf '%s\n' "$*" >> "$TEST_ROOT/pycore-args.log"
+        if [[ "${1:-}" == "verify-session" ]]; then
+            printf '{"file":"%s/cancion.mp3"}\n' "$work" > "$work/session.verified"
+            : > "$work/session.failed"
+        fi
+    }
+    fix_metadata_batch() { :; }
+    clean_filenames() { :; }
+    process_lyrics() { :; }
+    KEEP_VIDEO_THUMBNAIL="true"
+    FETCH_LYRICS="false"
+
+    run post_process_session "$work/session.final" "$work" "$work/archive" "$work"
+    [ "$status" -eq 0 ]
+    grep -q -- 'post-process .*--keep-thumbnail' "$TEST_ROOT/pycore-args.log"
+    grep -q -- '--session' "$TEST_ROOT/pycore-args.log"
+}
+
+@test "mask_secrets oculta credenciales de proxy en texto arbitrario" {
+    run mask_secrets 'yt-dlp --proxy http://usuario:clave@proxy.example:8080 --verbose'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'clave'* ]]
+    [[ "$output" == *'http://***@proxy.example:8080'* ]]
+}
+
+@test "mask_proxy_url conserva proxies sin credenciales" {
+    run mask_proxy_url 'socks5h://usuario:clave@proxy.example:1080'
+    [ "$output" = 'socks5h://***@proxy.example:1080' ]
+    run mask_proxy_url 'http://proxy.example:8080'
+    [ "$output" = 'http://proxy.example:8080' ]
+}
+
+@test "ytdlp con --verbose no imprime credenciales del proxy" {
+    local fake="$TEST_ROOT/fake-ytdlp"
+    printf '#!/usr/bin/env bash\nprintf "2026.06.30\\n"\n' > "$fake"
+    chmod +x "$fake"
+    YTDLP_BIN="$fake"
+    VERBOSITY=1
+    run ytdlp --proxy 'http://usuario:secreto@proxy.example:8080' --version
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'secreto'* ]]
+    [[ "$output" == *'http://***@proxy.example:8080'* ]]
+}
+
+@test "--update-ytdlp actualiza yt-dlp del venv sin abrir menú" {
+    mkdir -p "$VENV_DIR/bin"
+    local fake="$VENV_DIR/bin/yt-dlp"
+    printf '#!/usr/bin/env bash\nprintf "2026.07.01\\n"\n' > "$fake"
+    cp "$fake" "$VENV_DIR/bin/python"
+    chmod +x "$fake" "$VENV_DIR/bin/python"
+
+    venv_pip_install() {
+        printf '%s\n' "$*" >> "$TEST_ROOT/pip-calls.log"
+        return 0
+    }
+
+    run main --update-ytdlp
+    [ "$status" -eq 0 ]
+    grep -q 'yt-dlp\[default\]' "$TEST_ROOT/pip-calls.log"
+    [[ "$output" == *'actualizado en el venv'* ]]
+}
+
+@test "--completions imprime autocompletado sin instalar nada" {
+    run main --completions bash
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'complete -F _otterrip_completion'* ]]
+    run main --completions zsh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'#compdef otterrip'* ]]
+    run main --completions fish
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'complete -c otterrip'* ]]
+    run main --completions powershell
+    [ "$status" -eq 2 ]
+}
+
+@test "--doctor --report oculta proxy, cookies y \$HOME" {
+    ensure_backend() { return 0; }
+    python_version_ok() { return 0; }
+    py_core() {
+        printf 'Ruta: %s\nProxy usado: http://usuario:clave@proxy.example:8080\n' "$HOME/.config/Cookies"
+    }
+    OTTERRIP_PROXY='http://usuario:clave@proxy.example:8080'
+    COOKIES_FILE="$HOME/.config/Cookies"
+    local report="$TEST_ROOT/informe.txt"
+
+    run main --doctor --report "$report"
+    [ "$status" -eq 0 ]
+    [ -f "$report" ]
+    if grep -q 'clave\|usuario:clave' "$report"; then false; fi
+    if grep -Fq "$HOME" "$report"; then false; fi
+    grep -Fq 'http://***@proxy.example:8080' "$report"
+    grep -Fq '<ruta-de-cookies>' "$report"
+}
+
+# ── --auto-install ─────────────────────────────────────────────
+
+@test "confirm_install auto-acepta solo con AUTO_INSTALL=true" {
+    AUTO_INSTALL=true
+    run confirm_install "¿Instalar ffmpeg?"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Instalación automática'* ]]
+}
+
+@test "confirm_install sigue preguntando (y falla sin TTY) por defecto" {
+    AUTO_INSTALL=false
+    run confirm_install "¿Instalar ffmpeg?"
+    [ "$status" -eq 1 ]
+}
+
+@test "--auto-install se acepta como flag global" {
+    run main --auto-install --version
+    [ "$status" -eq 0 ]
+    [ "$output" = "OtterRip $OTTERRIP_VERSION" ]
+}
+
+@test "--auto-install instala ffmpeg sin preguntas en install_deps" {
+    AUTO_INSTALL=true
+    local marker="$TEST_ROOT/ffmpeg-instalado"
+    deps_cache_valid() { return 1; }
+    python_version_ok() { return 0; }
+    ensure_backend() { return 0; }
+    ensure_python_env() { return 0; }
+    ensure_ytdlp() { return 0; }
+    setup_js_runtime() { return 0; }
+    refresh_syncedlyrics_state() { return 0; }
+    refresh_librosa_state() { return 0; }
+    check_dev_tools() { return 0; }
+    write_deps_cache() { return 0; }
+    py_core() { return 0; }
+    ffmpeg() { printf 'ffmpeg version n7.0\n'; }
+    pkg_install() {
+        printf '%s\n' "$*" >> "$TEST_ROOT/pkg-install.log"
+        : > "$marker"
+        return 0
+    }
+    command() {
+        if [[ "${1-}" == "-v" && ( "${2-}" == "ffmpeg" || "${2-}" == "ffprobe" ) ]]; then
+            [[ -f "$marker" ]] && return 0
+            return 1
+        fi
+        builtin command "$@"
+    }
+
+    run install_deps
+    [ "$status" -eq 0 ]
+    grep -q 'ffmpeg' "$TEST_ROOT/pkg-install.log"
+}
+
+@test "apply_config_defaults define claves nuevas aunque no haya config" {
+    unset NORMALIZE_VOLUME NORMALIZE_MODE KEEP_VIDEO_THUMBNAIL
+    run apply_config_defaults
+    [ "$status" -eq 0 ]
+    [ "$NORMALIZE_VOLUME" = "false" ]
+    [ "$NORMALIZE_MODE" = "replaygain" ]
+    [ "$KEEP_VIDEO_THUMBNAIL" = "false" ]
+}
+
+@test "KEEP_VIDEO_THUMBNAIL=false no invoca post-process" {
+    local work="$TEST_ROOT/pp2"
+    mkdir -p "$work"
+    printf 'id1\n' > "$work/session.final"
+    : > "$work/session.failed"
+    printf '{"file":"%s/cancion.mp3"}\n' "$work" > "$work/session.verified"
+
+    session_to_ids() { printf '%s\n' id1 > "$2"; }
+    py_core() {
+        printf '%s\n' "$*" >> "$TEST_ROOT/pycore-args2.log"
+        if [[ "${1:-}" == "verify-session" ]]; then
+            printf '{"file":"%s/cancion.mp3"}\n' "$work" > "$work/session.verified"
+            : > "$work/session.failed"
+        fi
+    }
+    fix_metadata_batch() { :; }
+    clean_filenames() { :; }
+    process_lyrics() { :; }
+    KEEP_VIDEO_THUMBNAIL="false"
+    FETCH_LYRICS="false"
+
+    run post_process_session "$work/session.final" "$work" "$work/archive" "$work"
+    [ "$status" -eq 0 ]
+    if grep -q -- 'post-process' "$TEST_ROOT/pycore-args2.log"; then
+        false
+    fi
+}

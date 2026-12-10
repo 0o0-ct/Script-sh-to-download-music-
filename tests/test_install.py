@@ -4,11 +4,48 @@ Verifies that pip install, uv pip install, entry points, and module imports
 work correctly.
 """
 import importlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+
+def _make_venv(tmp_path):
+    """Crear un venv temporal y devolver su intérprete.
+
+    Se usa ``--system-site-packages`` para reutilizar setuptools/pip ya
+    presentes (sin red), pero TODA instalación ocurre dentro de tmp_path:
+    nunca se toca el Python del sistema (PEP 668).
+    """
+    venv_dir = tmp_path / "venv"
+    result = subprocess.run(
+        [sys.executable, "-m", "venv", "--system-site-packages", str(venv_dir)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"No se pudo crear el venv de prueba: {result.stderr.strip()}")
+    python = venv_dir / "bin" / "python"
+    if not python.exists():  # pragma: no cover - Windows
+        python = venv_dir / "Scripts" / "python.exe"
+    return python
+
+
+def _project_copy(tmp_path):
+    """Copiar el proyecto a tmp_path para que pip no escriba egg-info en el repo."""
+    root = Path(__file__).resolve().parent.parent
+    copy = tmp_path / "project"
+    copy.mkdir()
+    shutil.copy2(root / "pyproject.toml", copy / "pyproject.toml")
+    shutil.copytree(
+        root / "lib" / "otterrip_core",
+        copy / "lib" / "otterrip_core",
+        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
+    )
+    return copy
 
 
 class TestInstall:
@@ -57,38 +94,40 @@ class TestInstall:
         assert "otterrip" in content
         assert "otterrip_core.cli:main" in content
 
-    def test_pip_install_works(self):
-        """Verify that pip install . works in the current environment."""
-        project_root = Path(__file__).resolve().parent.parent
-        cmd = [sys.executable, "-m", "pip", "install", "--break-system-packages", "-e", str(project_root)]
+    def test_pip_install_works(self, tmp_path):
+        """Verify that pip install -e . works inside an isolated venv."""
+        python = _make_venv(tmp_path)
+        project_root = _project_copy(tmp_path)
         result = subprocess.run(
-            cmd,
+            [
+                str(python), "-m", "pip", "install",
+                "--no-build-isolation", "--no-deps", "-e", str(project_root),
+            ],
             capture_output=True,
             text=True,
             timeout=120,
         )
-        if result.returncode != 0:
-            # Skip on externally managed envs or if setuptools discovery fails
-            if "externally-managed" in result.stderr or "Multiple top-level packages" in result.stderr:
-                pytest.skip("Package installation not supported in this environment")
-        assert result.returncode == 0, f"pip install failed: {result.stderr}"
+        if result.returncode != 0 and "Multiple top-level packages" in result.stderr:
+            pytest.skip("setuptools no descubre el paquete en este entorno")
+        assert result.returncode == 0, f"pip install (venv) falló: {result.stderr}"
 
-    def test_uv_install_works(self):
-        """Verify that uv pip install . works if uv is available."""
+    def test_uv_install_works(self, tmp_path):
+        """Verify that uv pip install -e . works inside an isolated venv."""
         uv_path = subprocess.run(
             ["which", "uv"], capture_output=True, text=True
         )
         if uv_path.returncode != 0:
             pytest.skip("uv not installed")
 
-        project_root = Path(__file__).resolve().parent.parent
+        python = _make_venv(tmp_path)
+        project_root = _project_copy(tmp_path)
         result = subprocess.run(
-            ["uv", "pip", "install", "--system", "-e", str(project_root)],
+            ["uv", "pip", "install", "--python", str(python), "--no-deps", "-e", str(project_root)],
             capture_output=True,
             text=True,
             timeout=120,
         )
-        assert result.returncode == 0, f"uv pip install failed: {result.stderr}"
+        assert result.returncode == 0, f"uv pip install (venv) falló: {result.stderr}"
 
     def test_version_file_exists(self):
         """Verify VERSION file exists and contains a valid version."""

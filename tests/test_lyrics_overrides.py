@@ -57,9 +57,11 @@ class TestNormalizePath:
         assert Path(result).is_absolute()
 
     def test_absolute_unchanged(self):
-        """Absolute paths should remain absolute."""
-        result = _normalize_path("/home/user/test.mp3")
-        assert result.startswith("/home/user/")
+        """Absolute paths should remain absolute (portable en Windows)."""
+        original = Path.cwd() / "test.mp3"
+        result = _normalize_path(str(original))
+        assert Path(result).is_absolute()
+        assert Path(result) == original.resolve()
 
     def test_tilde_expansion(self):
         """Tilde should be expanded."""

@@ -17,6 +17,7 @@ from otterrip_core.lyrics import (
     _LyricsProgress,
     _process_files_concurrently,
     _search_cascade,
+    _similar_text,
 )
 from otterrip_core.lyrics_bundle import LyricsBundle
 
@@ -53,6 +54,20 @@ class TestLyricsProgressBar:
         bar.complete("found")
         bar.finish()
         assert stream.getvalue() == "\n"
+
+
+class TestSimilarText:
+    def test_exact(self):
+        assert _similar_text("Song", "Song")
+
+    def test_accents_and_case(self):
+        assert _similar_text("Canción", "CANCION")
+
+    def test_collaborator_suffix(self):
+        assert _similar_text("A feat. B", "A")
+
+    def test_different_tracks(self):
+        assert not _similar_text("Blinding Lights", "Bohemian Rhapsody")
 
 
 class TestConcurrentOnDone:

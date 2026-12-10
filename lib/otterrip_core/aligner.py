@@ -97,16 +97,6 @@ def align_lrc_to_audio(
         A tuple of ``(aligned_lines, report)``.  When alignment is skipped
         the original lines are returned (possibly shifted by *offset_ms*).
     """
-    # ── Check librosa availability ─────────────────────────────────
-    try:
-        pass  # type: ignore
-    except Exception:
-        report = AlignReport(
-            total_lines=len(lines),
-            note=NOTE_NO_LIBROSA,
-        )
-        return _apply_offset(lines, offset_ms), report
-
     # ── Guard: too few lines ───────────────────────────────────────
     if len(lines) < min_lines:
         report = AlignReport(

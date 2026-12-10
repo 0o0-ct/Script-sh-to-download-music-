@@ -113,10 +113,7 @@ class TestInstall:
 
     def test_uv_install_works(self, tmp_path):
         """Verify that uv pip install -e . works inside an isolated venv."""
-        uv_path = subprocess.run(
-            ["which", "uv"], capture_output=True, text=True
-        )
-        if uv_path.returncode != 0:
+        if shutil.which("uv") is None:
             pytest.skip("uv not installed")
 
         python = _make_venv(tmp_path)

@@ -76,7 +76,7 @@ def run_verify_session(args) -> int:
         try:
             archived = set(
                 line.strip()
-                for line in archive_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                for line in archive_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 if line.strip()
             )
         except OSError:
@@ -88,7 +88,7 @@ def run_verify_session(args) -> int:
         try:
             session_ids = [
                 line.strip()
-                for line in session_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                for line in session_file.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                 if line.strip()
             ]
         except OSError:

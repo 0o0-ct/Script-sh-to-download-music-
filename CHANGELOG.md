@@ -1,5 +1,84 @@
 # Changelog
 
+## [Sin publicar] - 2026-12-08 (Windows)
+
+### Added
+
+- **Arranque autónomo en Windows.** OtterSplash ahora se encarga solo de todo
+  lo que necesita para funcionar:
+  - ffmpeg: winget/scoop/choco y, si no hay gestores, **descarga directa**
+    del build de gyan.dev (se copia a `bin\`).
+  - yt-dlp: gestores o descarga directa del `.exe` (con validación de tamaño).
+  - Python: se instala automáticamente con winget si no aparece, y se buscan
+    también instalaciones típicas fuera del PATH.
+  - venv: si el entorno existente está roto se recrea; si no se puede crear,
+    se instalan las dependencias con `--user` en el Python del sistema.
+  - pip: se actualiza pip/setuptools/wheel y se reintenta sin caché si falla.
+  - `requirements.txt` ausente: se usa una lista interna equivalente.
+  - librosa (opcional): se intenta instalar sola (solo `librosa`, nunca
+    `stable-ts`/PyTorch) y únicamente si la alineación está activa.
+  - backend: si falta `lib\otterrip_core`, se restaura desde
+    `otterrip-backend-*.tar.gz`.
+
+- **Barra de progreso fija en Windows** (`lib/OtterProgress.ps1`, nueva
+  librería dedicada): una sola línea redibujada en el sitio con el % de la
+  pista en curso, el avance global de la playlist/álbum, velocidad y ETA.
+  Funciona en modo secuencial (individual, playlist y álbum) y en paralelo
+  (suma el avance de todos los workers en vuelo). Lee el progreso real de
+  yt-dlp.
+- **Segunda pasada de letras** (`py_core lyrics --retry-missing`): al
+  terminar, se reintentan solo las pistas que siguen sin letra, aceptando
+  texto plano como último recurso.
+- **Letras en Opus/OGG/WAV**: antes solo se incrustaban en MP3/FLAC/M4A.
+- **Menú de letras**: opciones para actualizar texto plano a sincronizado y
+  para cambiar proveedores (`all` / `lrclib,multiweb` / `lrclib`).
+
+### Changed
+
+- **Limpieza final de nombres**: tras descargar, cada archivo queda como
+  `Artista feat. Colaborador - Canción.ext` usando las etiquetas del audio
+  (no el título sucio de YouTube). Se eliminan `[Official Video]`,
+  `(Lyrics)`, `[HD]`, `(4K)`, IDs, `- Topic`, `VEVO`, números de pista…
+  Los `.lrc`/portadas acompañan al audio renombrado, las etiquetas internas
+  se corrigen y el manifiesto de sesión se reescribe. `--only-manifest`
+  evita tocar descargas antiguas de la biblioteca.
+- **Fase de letras con toda la configuración**: host, modo, proveedores,
+  jobs, sidecar, auto-alineación, offset y confianza mínima ya se pasan al
+  backend (antes se ignoraban y se usaban valores por defecto).
+- **Búsqueda de letras = artista principal + nombre de canción**, en todas
+  las plataformas disponibles; se prefiere letra sincronizada.
+
+### Fixed
+
+- **El arranque se quedaba "colgado" instalando librosa.** Se ejecutaba
+  `pip install -r requirements-align.txt`, que incluye `stable-ts` y arrastra
+  PyTorch (gigabytes), con la salida silenciada: podía tardar más de 10
+  minutos sin dar señales. Ahora se instala **solo `librosa`**, con salida
+  visible, `--only-binary` (falla rápido si no hay wheels para ese Python) y
+  solo cuando la auto-alineación está activa.
+- **`Invoke-PyCore` perdía argumentos**: el parámetro se llamaba `$Args`,
+  que choca con la variable automática de PowerShell; `@Args` splateaba la
+  automática (vacía) según cómo se llamara. Renombrado a `$PyArgs`.
+- **`Invoke-PyCore` mezclaba el stdout de Python con el código de salida**,
+  por lo que la fase de letras se daba por fallida aunque terminara bien.
+  Ahora la salida va a consola con `Out-Host` y solo se devuelve el código.
+- **El script descargaba subtítulos de YouTube** (`--write-sub`), que hacían
+  que la pista se viera como “ya tiene letras” con captions basura. Ya no.
+- **`Process.ExitCode` vacío en PowerShell 5.1** con `Start-Process` sin
+  `-Wait`: se consulta el código real con `GetExitCodeProcess`.
+- **Manifiestos de sesión**: se leen como `utf-8-sig` (PowerShell escribe
+  BOM) y se reescriben también las líneas de ruta cruda de yt-dlp.
+- **Variables `OTTERRIP_STATE_DIR` / `DATA_DIR` / `CACHE_DIR` /
+  `DOWNLOAD_DIR`**: sin ellas fallaban state-db, cola, caché de letras y
+  suscripciones. Ahora se exportan al backend.
+- **`$pid` como variable de bucle en `Cleanup`** chocaba con la constante
+  automática `$PID` de PowerShell.
+- **Diagnóstico**: imprimía literalmente `[System.Environment]::...` y
+  reportaba dependencias Python como faltantes sin comprobarlas. Ahora
+  muestra el estado real del venv.
+- **Alineador**: el chequeo de librosa era un `try { pass }` muerto y
+  generaba notas engañosas (“no se pudo leer el audio”).
+
 ## [Sin publicar] - 2026-12-07
 
 ### Fixed

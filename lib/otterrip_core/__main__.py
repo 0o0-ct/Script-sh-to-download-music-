@@ -98,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--session", default="")
     p.add_argument("--summary", default="")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument(
+        "--retry-missing",
+        action="store_true",
+        help="Second search pass for tracks left without lyrics (accepts plain text)",
+    )
     p.add_argument("--jobs", type=positive_int, default=3)
 
     # --- lyrics-tool ---
@@ -150,6 +155,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON-line session manifest to rewrite after renaming",
     )
     p.add_argument("--dry-run", action="store_true", default=False)
+    p.add_argument(
+        "--no-retag",
+        action="store_true",
+        default=False,
+        help="Do not rewrite the embedded title/artist tags",
+    )
+    p.add_argument(
+        "--only-manifest",
+        action="store_true",
+        default=False,
+        help="Only touch files listed in --manifest (leave older downloads alone)",
+    )
 
     # --- merge-sessions ---
     p = sub.add_parser("merge-sessions", help="Merge session files")
@@ -742,6 +759,14 @@ def _run_new_commands(args) -> int:
 
 
 def main() -> int:
+    # Consolas de Windows sin UTF-8 (cp850/cp1252): evita que un simple
+    # checkmark o acento tumbe el comando con UnicodeEncodeError.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
     parser = build_parser()
     args = parser.parse_args()
 

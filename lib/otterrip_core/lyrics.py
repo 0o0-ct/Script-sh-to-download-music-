@@ -60,7 +60,7 @@ logger = logging.getLogger("otterrip_core.lyrics")
 
 # ─── Audio helpers ───────────────────────────────────────────────
 
-AUDIO_EXTS = {".mp3", ".flac", ".m4a"}
+AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".opus", ".ogg", ".wav"}
 
 
 def _get_audio_file(filepath: str):
@@ -106,6 +106,23 @@ def _get_tags(audio) -> dict:
             tags["album"] = audio.get("\xa9alb", [""])[0]
             tags["date"] = audio.get("\xa9day", [""])[0]
             tags["genre"] = audio.get("\xa9gen", [""])[0]
+        else:
+            # OggOpus / OggVorbis / WAV (ID3) / any other VComment-like tag.
+            get = getattr(audio, "get", None)
+            if callable(get):
+                tags["title"] = (get("title", [""]) or [""])[0]
+                tags["artist"] = (get("artist", [""]) or [""])[0]
+                tags["album"] = (get("album", [""]) or [""])[0]
+                tags["date"] = (get("date", [""]) or [""])[0]
+                tags["genre"] = (get("genre", [""]) or [""])[0]
+            else:
+                id3 = getattr(audio, "tags", None)
+                if id3 is not None and hasattr(id3, "get"):
+                    tags["title"] = str(id3.get("TIT2", "") or "")
+                    tags["artist"] = str(id3.get("TPE1", "") or "")
+                    tags["album"] = str(id3.get("TALB", "") or "")
+                    tags["date"] = str(id3.get("TDRC", "") or "")
+                    tags["genre"] = str(id3.get("TCON", "") or "")
     except Exception:
         pass
     return tags
@@ -127,11 +144,19 @@ def _has_lyrics(audio) -> bool:
         return False
     try:
         if isinstance(audio, MP3) and audio.tags:
-            return bool(audio.tags.get("USLT:") or audio.tags.get("SYLT:"))
+            return bool(audio.tags.get("USLT:") or audio.tags.get("SYLT:") or audio.tags.get("TXXX:LYRICS"))
         elif isinstance(audio, FLAC) and audio.tags:
             return bool(audio.get("LYRICS") or audio.get("SYNCEDLYRICS"))
         elif isinstance(audio, MP4) and audio.tags:
             return bool(audio.tags.get("\xa9lyr") or audio.tags.get(ITUNES_SYNCED_ATOM))
+        # OggOpus / OggVorbis (Vorbis comments) and WAV (ID3 tags).
+        get = getattr(audio, "get", None)
+        if callable(get):
+            if get("LYRICS") or get("SYNCEDLYRICS") or get("lyrics"):
+                return True
+        tags = getattr(audio, "tags", None)
+        if tags is not None and hasattr(tags, "get"):
+            return bool(tags.get("USLT:") or tags.get("SYLT:") or tags.get("TXXX:LYRICS"))
     except Exception:
         pass
     return False
@@ -156,6 +181,34 @@ def _format_lrc(entries: list[tuple[float, str]]) -> str:
 ITUNES_SYNCED_ATOM = "----:com.apple.iTunes:LYRICS"
 
 
+def _embed_id3(tags, result: LyricsResult) -> None:
+    """Write USLT/SYLT/TXXX lyrics frames into an ID3 tag object."""
+    tags.delall("USLT")
+    tags.delall("SYLT")
+    tags.delall("TXXX:LYRICS")
+
+    if result.has_sync and result.timed_entries:
+        synced_text = [(text, round(timestamp * 1000)) for timestamp, text in result.timed_entries if text.strip()]
+        if synced_text:
+            tags.add(
+                SYLT(
+                    encoding=3,
+                    lang="eng",
+                    format=2,
+                    type=1,
+                    text=synced_text,
+                )
+            )
+        # TXXX:LYRICS with LRC format — PowerAmp reads synced lyrics from here
+        lrc_text = _format_lrc(result.timed_entries)
+        if lrc_text:
+            tags.add(TXXX(encoding=3, desc="LYRICS", text=lrc_text))
+
+    plain = result.plain_text or "\n".join(t for _, t in result.timed_entries)
+    if plain:
+        tags.add(USLT(encoding=3, lang="eng", text=plain))
+
+
 def _embed_lyrics(audio, result: LyricsResult, mode: str = "embed") -> bool:
     """Embed lyrics into an audio file. Returns True on success."""
     if audio is None:
@@ -165,33 +218,7 @@ def _embed_lyrics(audio, result: LyricsResult, mode: str = "embed") -> bool:
         if isinstance(audio, MP3):
             if audio.tags is None:
                 audio.add_tags()
-            audio.tags.delall("USLT:")
-            audio.tags.delall("SYLT:")
-            # Remove old TXXX:LYRICS if present
-            audio.tags.delall("TXXX:LYRICS")
-
-            if result.has_sync and result.timed_entries:
-                synced_text = [
-                    (text, round(timestamp * 1000)) for timestamp, text in result.timed_entries if text.strip()
-                ]
-                if synced_text:
-                    audio.tags.add(
-                        SYLT(
-                            encoding=3,
-                            lang="eng",
-                            format=2,
-                            type=1,
-                            text=synced_text,
-                        )
-                    )
-                # TXXX:LYRICS with LRC format — PowerAmp reads synced lyrics from here
-                lrc_text = _format_lrc(result.timed_entries)
-                if lrc_text:
-                    audio.tags.add(TXXX(encoding=3, desc="LYRICS", text=lrc_text))
-
-            plain = result.plain_text or "\n".join(t for _, t in result.timed_entries)
-            if plain:
-                audio.tags.add(USLT(encoding=3, lang="eng", text=plain))
+            _embed_id3(audio.tags, result)
 
         elif isinstance(audio, FLAC):
             if result.has_sync and result.timed_entries:
@@ -212,6 +239,23 @@ def _embed_lyrics(audio, result: LyricsResult, mode: str = "embed") -> bool:
                 plain = result.plain_text or "\n".join(t for _, t in result.timed_entries)
                 if plain:
                     audio.tags["\xa9lyr"] = [plain]
+
+        elif type(audio).__name__ == "WAVE":
+            # WAV carries a regular ID3 chunk.
+            if getattr(audio, "tags", None) is None:
+                audio.add_tags()
+            _embed_id3(audio.tags, result)
+
+        else:
+            # OggOpus / OggVorbis: Vorbis comments.
+            if result.has_sync and result.timed_entries:
+                lrc_text = _format_lrc(result.timed_entries)
+                audio["LYRICS"] = lrc_text.split("\n")
+                audio["SYNCEDLYRICS"] = [lrc_text]
+            else:
+                plain = result.plain_text or "\n".join(t for _, t in result.timed_entries)
+                if plain:
+                    audio["LYRICS"] = plain.split("\n")
 
         audio.save()
         return True
@@ -582,17 +626,33 @@ def _normalize_match_text(value: str) -> str:
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch) and ch.isalnum())
 
 
+def _similar_text(actual: str, expected: str) -> bool:
+    """Tolerant title/artist comparison (accents, punctuation, feat. noise)."""
+    a = _normalize_match_text(actual)
+    e = _normalize_match_text(expected)
+    if not a or not e:
+        return True
+    if a == e:
+        return True
+    if HAS_RAPIDFUZZ:
+        return _fuzz.ratio(a, e) >= 82 or _fuzz.partial_ratio(a, e) >= 90
+    return a in e or e in a
+
+
 def _bundle_matches_query(bundle: LyricsBundle, query: SongQuery) -> bool:
-    """Check title/artist compatibility between bundle and query."""
+    """Check title/artist compatibility between bundle and query.
+
+    Exact normalisation first; a fuzzy threshold keeps valid results that
+    differ only by a collaborator list ("A feat. B") or a small typo.
+    """
     if query.isrc and bundle.isrc:
         return bundle.isrc.casefold() == query.isrc.casefold()
     for actual, expected in (
         (bundle.title, query.title),
         (bundle.artist, query.artist),
     ):
-        if actual and expected:
-            if _normalize_match_text(actual) != _normalize_match_text(expected):
-                return False
+        if actual and expected and not _similar_text(actual, expected):
+            return False
     return True
 
 
@@ -892,15 +952,22 @@ def _read_session(session_path: str) -> list[str]:
     if not p.is_file():
         return files
     try:
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = line.strip()
             if not line:
                 continue
             try:
                 info = json.loads(line)
-                files.append(info.get("file", ""))
             except json.JSONDecodeError:
-                files.append(line)
+                # Rutas de Windows escritas con backslashes sin escapar
+                # ("C:\Users\...") no son JSON válido: reintentar con "/".
+                try:
+                    info = json.loads(line.replace("\\", "/"))
+                except json.JSONDecodeError:
+                    files.append(line)
+                    continue
+            if isinstance(info, dict):
+                files.append(info.get("file", "") or info.get("filepath", ""))
     except OSError:
         pass
     return files
@@ -932,6 +999,30 @@ def _collect_files(target: str, fmt: str, session: str) -> list[Path]:
     return sorted(set(files))
 
 
+def _has_synced_sidecar(fpath: Path) -> bool:
+    """True when a synced .lrc sidecar already exists next to *fpath*."""
+    side = fpath.with_suffix(".lrc")
+    try:
+        return side.is_file() and "[00:" in side.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def _files_without_lyrics(files: list[Path], mode: str = "embed") -> list[Path]:
+    """Files that still have no lyrics (for the second pass)."""
+    pending: list[Path] = []
+    for fpath in files:
+        audio = _get_audio_file(str(fpath))
+        if audio is None:
+            continue
+        if _has_lyrics(audio):
+            continue
+        if mode == "file" and _has_synced_sidecar(fpath):
+            continue
+        pending.append(fpath)
+    return pending
+
+
 # ─── Per-file processing ─────────────────────────────────────────
 
 # ── Barra de progreso de la fase de letras ───────────────────────
@@ -941,13 +1032,19 @@ def _collect_files(target: str, fmt: str, session: str) -> list[Path]:
 
 
 class _LyricsProgress:
-    """Single-line progress bar for the lyrics phase (stderr)."""
+    """Single-line progress bar for the lyrics phase (stderr).
 
-    def __init__(self, total: int, stream) -> None:
+    Uses only ``\\r`` + padding (no ANSI escape codes) so it also works in
+    a plain Windows console where VT processing is not enabled.
+    """
+
+    def __init__(self, total: int, stream, label: str = "Letras") -> None:
         self.total = max(int(total), 0)
         self.done = 0
         self.found = 0
+        self.label = label
         self._stream = stream
+        self._last_len = 0
 
     def _draw(self) -> None:
         if self.total <= 0:
@@ -955,12 +1052,15 @@ class _LyricsProgress:
         pct = min(100, self.done * 100 // self.total)
         filled = pct * 24 // 100
         bar = "█" * filled + "░" * (24 - filled)
-        self._stream.write(f"\r\033[K  Letras [{bar}] {pct:3d}% ({self.done}/{self.total}) ✔{self.found}")
+        text = f"  {self.label} [{bar}] {pct:3d}% ({self.done}/{self.total}) ✔{self.found}"
+        pad = max(0, self._last_len - len(text))
+        self._stream.write("\r" + text + " " * pad)
+        self._last_len = max(self._last_len, len(text))
         self._stream.flush()
 
     def line(self, msg: str) -> None:
         """Print a per-track message without corrupting the bar."""
-        self._stream.write("\r\033[K")
+        self._stream.write("\r" + " " * self._last_len + "\r")
         self._stream.flush()
         print(msg)
         self._draw()
@@ -1020,6 +1120,10 @@ async def _process_file(
     duration = _get_duration(audio)
 
     has_lyr = _has_lyrics(audio)
+    if not has_lyr and mode == "file" and _has_synced_sidecar(fpath):
+        # En modo archivo separado, un .lrc sincronizado ya existente cuenta
+        # como letra presente: no hay que volver a buscarla.
+        has_lyr = True
     if has_lyr and not overwrite and not upgrade_plain:
         _emit_line(f"  ✔ {fpath.name} — ya tiene letras")
         return "already"
@@ -1089,8 +1193,9 @@ async def _process_file(
 
     # --- Auto-align to the real audio (different recording/edition) -----
     auto_align_applied = False
+    align_note = ""
     if auto_align and best.has_sync and best.lines:
-        from otterrip_core.align import auto_align_bundle
+        from otterrip_core.align import NOTE_NO_LIBROSA, auto_align_bundle
 
         applied_ms, align_conf, align_note = auto_align_bundle(best, str(fpath), audio_duration_s=duration)
         if align_note:
@@ -1104,7 +1209,9 @@ async def _process_file(
 
         # --- Global offset detection (fallback if cross-correlation
         #     didn't find a significant shift) -------------------------
-        if not auto_align_applied:
+        # Sin librosa no hay forma de detectar onsets: se evita el intento
+        # (y el mensaje engañoso "no se pudo leer el audio").
+        if not auto_align_applied and align_note != NOTE_NO_LIBROSA:
             from otterrip_core.aligner import (
                 apply_global_offset_to_bundle as detect_and_apply_global_offset,
             )
@@ -1226,7 +1333,7 @@ async def _process_file(
                         lrc_content = header_text + _format_lrc(lrc_entries)
                     else:
                         # Plain lyrics sidecar (no timestamps)
-                        lrc_content = best.plain or "\n".join(t for _, t in best.lines) if best.lines else ""
+                        lrc_content = best.plain or "\n".join(t for _, t in best.lines)
                         if lrc_content and header_text:
                             lrc_content = header_text + lrc_content
                     if lrc_content:
@@ -1318,6 +1425,10 @@ def run_lyrics(args) -> int:
     cache_dir = getattr(args, "cache_dir", "") or str(Path.home() / ".cache" / "otterrip" / "lyrics")
     cache = LyricsCache(cache_dir)
 
+    jobs = getattr(args, "jobs", 3)
+    show_progress = getattr(args, "progress", False)
+    retry_missing = getattr(args, "retry_missing", False)
+
     async def process_file(fpath: Path) -> str:
         return await _process_file(
             fpath,
@@ -1341,13 +1452,13 @@ def run_lyrics(args) -> int:
     _ALIGN_NOTE_COUNTS.clear()
 
     global _LYRICS_PROGRESS
-    _LYRICS_PROGRESS = _LyricsProgress(len(files), sys.stderr) if getattr(args, "progress", False) else None
+    _LYRICS_PROGRESS = _LyricsProgress(len(files), sys.stderr) if show_progress else None
     try:
         results = asyncio.run(
             _process_files_concurrently(
                 files,
                 process_file,
-                jobs=getattr(args, "jobs", 3),
+                jobs=jobs,
                 on_done=_LYRICS_PROGRESS.complete if _LYRICS_PROGRESS is not None else None,
             )
         )
@@ -1355,9 +1466,58 @@ def run_lyrics(args) -> int:
         if _LYRICS_PROGRESS is not None:
             _LYRICS_PROGRESS.finish()
             _LYRICS_PROGRESS = None
-    found = results.count("found")
+
+    # ── Segunda pasada: reintentar las pistas que quedaron sin letra ──
+    # Se relaja la preferencia (se acepta texto plano si no hay sincronizada)
+    # y se vuelve a consultar a todos los proveedores.  Solo se reintentan
+    # archivos que siguen SIN letra, así que nunca se duplica trabajo.
+    retry_found = 0
+    if retry_missing:
+        pending = _files_without_lyrics(files, mode=mode)
+        if pending:
+            print()
+            print(f"  ── Segunda pasada: {len(pending)} pista(s) sin letra ──")
+
+            async def process_retry(fpath: Path) -> str:
+                return await _process_file(
+                    fpath,
+                    providers,
+                    lang,
+                    False,  # prefer_synced: aceptar texto plano como último recurso
+                    True,  # upgrade_plain
+                    overwrite,
+                    mode,
+                    stats,
+                    cache=cache,
+                    sync_level=sync_level,
+                    sidecar=sidecar,
+                    embed_style=embed_style,
+                    min_confidence=0.0,
+                    offset_ms=offset_ms,
+                    auto_align=auto_align,
+                )
+
+            _LYRICS_PROGRESS = _LyricsProgress(len(pending), sys.stderr, label="Letras 2ª") if show_progress else None
+            try:
+                retry_results = asyncio.run(
+                    _process_files_concurrently(
+                        pending,
+                        process_retry,
+                        jobs=jobs,
+                        on_done=_LYRICS_PROGRESS.complete if _LYRICS_PROGRESS is not None else None,
+                    )
+                )
+            finally:
+                if _LYRICS_PROGRESS is not None:
+                    _LYRICS_PROGRESS.finish()
+                    _LYRICS_PROGRESS = None
+            retry_found = retry_results.count("found")
+        else:
+            print("  ✔ Segunda pasada: todas las pistas ya tienen letra.")
+
+    found = results.count("found") + retry_found
     already = results.count("already")
-    notfound = len(results) - found - already
+    notfound = len(files) - found - already
 
     print()
     print("  ── Letras procesadas ──")

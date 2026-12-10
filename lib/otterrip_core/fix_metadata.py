@@ -63,17 +63,26 @@ def _read_session(session_path: str) -> list[str]:
     if not p.is_file():
         return files
     try:
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = line.strip()
             if not line:
                 continue
             try:
                 info = json.loads(line)
-                # El manifiesto del motor Python usa "filepath"; el de yt-dlp,
-                # "file". Ambos deben ser aceptados.
-                files.append(info.get("file", "") or info.get("filepath", ""))
             except json.JSONDecodeError:
+                # Rutas de Windows con backslashes sin escapar no son JSON
+                # válido: reintentar con "/" antes de rendirse.
+                try:
+                    info = json.loads(line.replace("\\", "/"))
+                except json.JSONDecodeError:
+                    files.append(line)
+                    continue
+            if not isinstance(info, dict):
                 files.append(line)
+                continue
+            # El manifiesto del motor Python usa "filepath"; el de yt-dlp,
+            # "file". Ambos deben ser aceptados.
+            files.append(info.get("file", "") or info.get("filepath", ""))
     except OSError:
         pass
     return files

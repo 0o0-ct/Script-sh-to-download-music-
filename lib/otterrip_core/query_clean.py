@@ -64,6 +64,50 @@ _TITLE_NOISE = (
     r"lyrics?\s*video",
     r"\bhd\b",
     r"\b4k\b",
+    # Más etiquetas habituales de YouTube (letra/color/subtítulos/resolución)
+    r"\(color\s+coded(?:\s+lyrics)?\)",
+    r"\[color\s+coded(?:\s+lyrics)?\]",
+    r"\(letra\s+oficial\)",
+    r"\[letra\s+oficial\]",
+    r"\(con\s+letra\)",
+    r"\[con\s+letra\]",
+    r"\(with\s+lyrics\)",
+    r"\[with\s+lyrics\]",
+    r"\(sub(?:t[ií]tulos)?\s+(?:espa[ñn]ol|english|ingl[eé]s)\)",
+    r"\[sub(?:t[ií]tulos)?\s+(?:espa[ñn]ol|english|ingl[eé]s)\]",
+    r"\(traduc(?:ci[óo]n|ida)\)",
+    r"\[traduc(?:ci[óo]n|ida)\]",
+    r"\(mv\)",
+    r"\[mv\]",
+    r"\(m/v\)",
+    r"\[m/v\]",
+    r"\(pv\)",
+    r"\[pv\]",
+    r"\((?:480|720|1080|1440|2160)p\)",
+    r"\[(?:480|720|1080|1440|2160)p\]",
+    r"\(hq\)",
+    r"\[hq\]",
+    r"\(high\s+quality\)",
+    r"\[high\s+quality\]",
+    r"\(audio\s+only\)",
+    r"\[audio\s+only\]",
+    r"\(visuali[sz]er\)",
+    r"\[visuali[sz]er\]",
+    r"\(remasteri[sz]ado(?:\s+\d{4})?\)",
+    r"\[remasteri[sz]ado(?:\s+\d{4})?\]",
+    r"\(full\s+album\)",
+    r"\[full\s+album\]",
+    r"\(free\s+download\)",
+    r"\[free\s+download\]",
+    r"\(explicit\)",
+    r"\[explicit\]",
+    r"\(clean\s+version\)",
+    r"\[clean\s+version\]",
+    r"\(radio\s+edit\)",
+    r"\(extended\s+(?:mix|version)\)",
+    r"\(bonus\s+track\)",
+    r"\(deluxe(?:\s+edition)?\)",
+    r"\(digital\s+remaster(?:ed)?\)",
     # YouTube video ID in brackets/parens at end of title, e.g. [NdYWuo9OFAw]
     r"\s*\[[a-zA-Z0-9_-]{11}\s*\]",
     r"\s*\([a-zA-Z0-9_-]{11}\s*\)",
@@ -274,6 +318,46 @@ def clean_artist(artist: str) -> str:
     cleaned = primary_artist(cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip(" -–—|")
     return cleaned.strip()
+
+
+#: "ArtistVEVO" / "Artist - VEVO" channel suffixes.
+_ARTIST_VEVO_RE = re.compile(r"\s*(?:-\s*)?VEVO\s*$", re.IGNORECASE)
+
+
+def clean_artist_keep_collabs(artist: str) -> str:
+    """Like :func:`clean_artist` but KEEPS every collaborator.
+
+    Used for the final file name / artist tag, where the user wants
+    "artista y colaboradores" (``A, B & C``), while lyric searches use
+    only :func:`primary_artist`.
+
+    Removes the YouTube Music ``- Topic`` and ``VEVO`` suffixes, drops
+    duplicated names and normalises separators:
+
+        "A - Topic"            → "A"
+        "A, B, A"              → "A, B"
+        "A & B"                → "A, B"
+        "ArtistVEVO"           → "Artist"
+    """
+    if not artist:
+        return artist
+    cleaned = _ARTIST_TOPIC_RE.sub("", artist)
+    cleaned = _ARTIST_VEVO_RE.sub("", cleaned)
+    cleaned = _WS_RE.sub(" ", cleaned).strip(" -–—|")
+    if not cleaned:
+        return ""
+    segments = [s.strip() for s in re.split(r"\s*[,;]\s*|\s+&\s+|\s+[xX]\s+", cleaned) if s.strip()]
+    if not segments:
+        return cleaned
+    seen: set[str] = set()
+    unique: list[str] = []
+    for seg in segments:
+        key = normalize_unicode(seg)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(seg)
+    return ", ".join(unique)
 
 
 def split_feat(title: str) -> tuple[str, str | None]:

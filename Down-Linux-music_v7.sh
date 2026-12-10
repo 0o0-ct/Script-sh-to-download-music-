@@ -1831,6 +1831,10 @@ deps_cache_valid() {
 	# El backend debe seguir siendo válido en disco; si se borró, invalida caché.
 	[[ -n "${CACHED_LIB_DIR:-}" ]] || return 1
 	backend_is_valid "$(dirname -- "$CACHED_LIB_DIR")" || return 1
+	# No reutilizar una copia instalada antigua si el script trae su backend local.
+	if backend_is_valid "$SCRIPT_DIR" && [[ "$CACHED_LIB_DIR" != "$SCRIPT_DIR/lib" ]]; then
+		return 1
+	fi
 	# Los binarios guardados deben seguir siendo ejecutables y seguros.
 	validate_binary_path "${CACHED_PYBIN:-}" || return 1
 	validate_binary_path "${CACHED_YTDLP_BIN:-}" || return 1
@@ -4702,6 +4706,33 @@ _run_engine_download() {
 	return 0
 }
 
+# @brief Limpia el historial de descargas obsoleto si el destino no tiene audio.
+# @param $1 Carpeta de destino.
+# @return 0 si se pudo comprobar o limpiar; 1 si no fue seguro continuar.
+reset_stale_download_archive() {
+	local dest="${1-}" archive audio_file
+	[[ -n "$dest" && -d "$dest" ]] || return 0
+	archive="$dest/.otterrip_archive"
+	[[ -f "$archive" && ! -L "$archive" && -s "$archive" ]] || return 0
+
+	if ! audio_file="$(find "$dest" -type f \( \
+		-iname '*.mp3' -o -iname '*.m4a' -o -iname '*.flac' -o \
+		-iname '*.webm' -o -iname '*.mkv' -o -iname '*.mp4' -o \
+		-iname '*.opus' -o -iname '*.ogg' -o -iname '*.wav' -o \
+		-iname '*.aac' -o -iname '*.wma' \
+	\) -print -quit 2>/dev/null)"; then
+		msg_err "No se pudo comprobar si el destino contiene audio; no se modificó el historial."
+		return 1
+	fi
+	[[ -z "$audio_file" ]] || return 0
+
+	if ! : > "$archive"; then
+		msg_err "No se pudo limpiar el historial de descargas en: $dest"
+		return 1
+	fi
+	msg_warn "El destino no contiene audio; se limpió el historial local de descargas."
+}
+
 # @brief Cuerpo de la descarga: validación, flags, descarga y postproceso.
 # @param $1 URL a descargar.
 # @param $2 Tipo detectado (song|playlist|album).
@@ -4787,6 +4818,11 @@ _download_job_body() {
 		JOB_STATUS="ok"
 		JOB_TOTAL=1
 		return 0
+	fi
+	if ! reset_stale_download_archive "$dest"; then
+		JOB_STATUS="failed"
+		JOB_CLASS="recoverable"
+		return 1
 	fi
 
 	local use_parallel="false" total="$detected_count"

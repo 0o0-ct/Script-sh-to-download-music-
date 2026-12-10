@@ -460,6 +460,59 @@ inyeccion"
     [ "$status" -eq 1 ]
 }
 
+@test "deps_cache_valid invalida un backend instalado si hay una copia local válida" {
+    printf 'CACHED_OTTERRIP_VERSION=%s\nCACHED_LIB_DIR=%s/lib\nCACHED_PYBIN=/usr/bin/python3\n' \
+        "$OTTERRIP_VERSION" "$APP_INSTALL_DIR" >"$DEPS_CACHE_FILE"
+    backend_is_valid() {
+        [[ "$1" == "$SCRIPT_DIR" || "$1" == "$APP_INSTALL_DIR" ]]
+    }
+    validate_binary_path() { return 0; }
+    command() {
+        if [[ "${1:-}" == "-v" && ( "${2:-}" == "ffmpeg" || "${2:-}" == "ffprobe" ) ]]; then
+            return 0
+        fi
+        builtin command "$@"
+    }
+
+    if deps_cache_valid; then
+        exit 1
+    fi
+}
+
+@test "deps_cache_valid conserva backend instalado sin copia local válida" {
+    printf 'CACHED_OTTERRIP_VERSION=%s\nCACHED_LIB_DIR=%s/lib\nCACHED_PYBIN=/usr/bin/python3\n' \
+        "$OTTERRIP_VERSION" "$APP_INSTALL_DIR" >"$DEPS_CACHE_FILE"
+    backend_is_valid() { [[ "$1" == "$APP_INSTALL_DIR" ]]; }
+    validate_binary_path() { return 0; }
+    command() {
+        if [[ "${1:-}" == "-v" && ( "${2:-}" == "ffmpeg" || "${2:-}" == "ffprobe" ) ]]; then
+            return 0
+        fi
+        builtin command "$@"
+    }
+
+    if ! deps_cache_valid; then
+        exit 1
+    fi
+}
+
+@test "deps_cache_valid reutiliza el backend local actual" {
+    printf 'CACHED_OTTERRIP_VERSION=%s\nCACHED_LIB_DIR=%s/lib\nCACHED_PYBIN=/usr/bin/python3\n' \
+        "$OTTERRIP_VERSION" "$SCRIPT_DIR" >"$DEPS_CACHE_FILE"
+    backend_is_valid() { [[ "$1" == "$SCRIPT_DIR" ]]; }
+    validate_binary_path() { return 0; }
+    command() {
+        if [[ "${1:-}" == "-v" && ( "${2:-}" == "ffmpeg" || "${2:-}" == "ffprobe" ) ]]; then
+            return 0
+        fi
+        builtin command "$@"
+    }
+
+    if ! deps_cache_valid; then
+        exit 1
+    fi
+}
+
 @test "write_deps_cache escribe un archivo con las claves esperadas" {
     write_deps_cache
     [ -f "$DEPS_CACHE_FILE" ]

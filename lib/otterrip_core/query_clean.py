@@ -146,7 +146,7 @@ _WS_RE = re.compile(r"\s+")
 
 # Parenthesised feat./ft. pattern — does NOT require end-of-string,
 # because titles often have trailing noise like [Lyrics] after (feat. ...).
-_FEAT_PAREN_RE = re.compile(r"\s*\(\s*(?:feat\.?|ft\.?|featuring)\s+(.+?)\s*\)", re.IGNORECASE)
+_FEAT_PAREN_RE = re.compile(r"\s*[\(\[\s]*(?<!\w)(?:feat\.?|ft\.?|featuring|with|w/)\s+(.+?)\s*[\)\]]", re.IGNORECASE)
 
 
 def normalize_unicode(value: str) -> str:
@@ -255,6 +255,42 @@ def strip_artist_from_title(title: str, artist: str) -> str:
     return cleaned or title
 
 
+# Bracket / parenthesis group removal for titles.
+# Leading round-paren group at the very start followed by more text is part
+# of the title itself: "(I Can't Get No) Satisfaction" → keep the group.
+_LEADING_GROUP_RE = re.compile(r"^\s*\([^()\[\]{}（）［］【】]*\)(?=\s*\S)")
+# Any closed bracket group: (…), […], {…}, 【…】 (no nested brackets inside).
+_GROUP_RE = re.compile(r"\s*[\(\[\{（［【][^()\[\]{}（）［］【】]*[\)\]\}）］】]")
+# Dangling unclosed group up to end of string.
+_DANGLING_RE = re.compile(r"\s*[\(\[\{（［【][^)\]\}）］】]*$")
+
+
+def strip_bracket_groups(text: str) -> str:
+    """Remove every bracket/parenthesis group and its content.
+
+    Closed groups are removed iteratively (nested included).  An unclosed
+    group is removed up to end of string.  Trailing " | texto" / "｜ texto"
+    and "#hashtag" tails are removed.  A leading round-paren group followed
+    by more text is part of the title and is preserved.  If the result would
+    be empty, the original text is returned unchanged.
+    """
+    if not text:
+        return text
+    head, body = "", text
+    m = _LEADING_GROUP_RE.match(body)
+    if m:
+        head, body = body[: m.end()], body[m.end() :]
+    prev = None
+    while prev != body:
+        prev = body
+        body = _GROUP_RE.sub("", body)
+    body = _DANGLING_RE.sub("", body)
+    body = re.sub(r"\s+[|｜]\s+.*$", "", body)
+    body = re.sub(r"\s+#\w+", "", body)
+    out = (head + body).strip()
+    return out or text.strip()
+
+
 def clean_title(title: str) -> str:
     """Remove YouTube noise from a track title.
 
@@ -272,6 +308,10 @@ def clean_title(title: str) -> str:
     cleaned = _TITLE_NOISE_RE.sub("", cleaned)
     # Remove trailing genre/channel suffixes like "- Musica Catolica"
     cleaned = _TRAILING_SUFFIX_RE.sub("", cleaned)
+    # Strip bracket/parenthesis groups ([...], (...), {…}, 【…】) and
+    # trailing separators (|, #hashtags).  Collaborators inside brackets
+    # are extracted to the artist before the group itself is removed.
+    cleaned = strip_bracket_groups(cleaned)
     cleaned = cleaned.replace("–", "-").replace("—", "-")
     # Normalise dash separators but keep meaningful ones inside title
     cleaned = _WS_RE.sub(" ", cleaned).strip(" -–—|")
@@ -283,7 +323,7 @@ def clean_title(title: str) -> str:
 # primary (first) artist — providers match far better on a single name
 # than on the full collaborator list YouTube Music puts in the tag.
 _COLLAB_SEP_RE = re.compile(
-    r"\s*(?:[,;]\s*|&\s*|\bx\s*|×\s*|feat\.?\s+|ft\.?\s+|featuring\s+)",
+    r"\s*(?:[,;]\s*|&\s*|(?<=\s)[x×](?=\s+(?!(?:feat|ft|featuring)\b)\w)\s*|×\s*|(?<!\w)feat\.?\s+|(?<!\w)ft\.?\s+|(?<!\w)featuring\s+)",
     re.IGNORECASE,
 )
 
@@ -363,17 +403,18 @@ def clean_artist_keep_collabs(artist: str) -> str:
 def split_feat(title: str) -> tuple[str, str | None]:
     """Split ``feat.`` / ``ft.`` artists out of a title.
 
-    Handles ``(feat. ...)`` and ``(ft. ...)`` parenthetical forms.
+    Handles ``(feat. ...)``, ``(ft. ...)``, ``[feat. ...]``, ``[ft ...]``,
+    ``(with X)`` and ``(w/ X)`` forms, anywhere in the string.
     Returns ``(clean_title, feat_artist)``.
     """
     if not title:
         return title, None
-    # Try parenthetical form first — matches anywhere in the string.
+    # Try parenthetical/bracket form first — matches anywhere in the string.
     m = _FEAT_PAREN_RE.search(title)
     if m:
         return title[: m.start()].strip(), m.group(1).strip()
-    # Fallback to standard form (no parentheses).
-    m = re.search(r"\s+(?:feat\.?|ft\.?|featuring)\s+(.+?)\s*$", title, re.IGNORECASE)
+    # Fallback to standard form (no parentheses/brackets).
+    m = re.search(r"\s+(?:feat\.?|ft\.?|featuring|with|w/)\s+(.+?)\s*$", title, re.IGNORECASE)
     if m:
         return title[: m.start()].strip(), m.group(1).strip()
     return title, None

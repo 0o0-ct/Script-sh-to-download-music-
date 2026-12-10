@@ -15,6 +15,7 @@ from otterrip_core.query_clean import (
     clean_artist_keep_collabs,
     clean_title,
     primary_artist,
+    strip_bracket_groups,
 )
 
 
@@ -41,11 +42,49 @@ class TestCleanTitleGarbage:
             ("JON CARLO - Jon Carlo - Quema Mi Vida", "Quema Mi Vida"),
             ("Forofos ｜ Hakuna Group Music", "Forofos"),
             ("Hello [def456]", "Hello"),
+            ("Skrillex - Summit [Video by Pilerats]", "Skrillex - Summit"),
+            ("Daft Punk - Get Lucky (Live at Coachella 2014)", "Daft Punk - Get Lucky"),
+            ("Bebe Rexha - I Got You (Official Music Video)", "Bebe Rexha - I Got You"),
+            ("Canción (feat. Guest)", "Canción"),
+            ("Artist - Song [FREE DOWNLOAD] (Prod. by Someone) #shorts", "Artist - Song"),
+            ("【MV】 YOASOBI - アイドル (Idol) 【Official】", "YOASOBI - アイドル"),
+            ("Artist - Song | Pilerats", "Artist - Song"),
+            ("Taylor Swift - Shake It Off (Taylor's Version) [Lyric Video]", "Taylor Swift - Shake It Off"),
+            ("(I Can't Get No) Satisfaction", "(I Can't Get No) Satisfaction"),
+            ("Mr. Brightside", "Mr. Brightside"),
+            ("Song (Official Video", "Song"),
         ],
     )
     def test_clean_title(self, dirty, expected):
         assert clean_title(dirty) == expected
 
+
+class TestStripBracketGroups:
+    @pytest.mark.parametrize(
+        "dirty,expected",
+        [
+            ("Skrillex - Summit [Video by Pilerats]", "Skrillex - Summit"),
+            ("Song (Official Video", "Song"),
+            ("Song [HD", "Song"),
+            ("Song | Pilerats", "Song"),
+            ("Song #shorts", "Song"),
+            ("(I Can't Get No) Satisfaction", "(I Can't Get No) Satisfaction"),
+            ("Artist - Song [feat. Other Guy]", "Artist - Song"),
+            ("【MV】 YOASOBI - アイドル (Idol) 【Official】", "YOASOBI - アイドル"),
+            ("Artist - Song [FREE DOWNLOAD] (Prod. by Someone) #shorts", "Artist - Song"),
+            ("Artist - Song | Pilerats", "Artist - Song"),
+            ("Song (Official Video", "Song"),
+        ],
+    )
+    def test_strip_bracket_groups(self, dirty, expected):
+        assert strip_bracket_groups(dirty) == expected
+
+    def test_empty_result_returns_original(self):
+        # Si todo se borra, devuelve el original
+        assert strip_bracket_groups("()") == "()"
+
+    def test_empty_string(self):
+        assert strip_bracket_groups("") == ""
 
 class TestPrimaryArtist:
     @pytest.mark.parametrize(
@@ -63,6 +102,13 @@ class TestPrimaryArtist:
             ("Artist - Topic", "Artist"),
             # A leading standalone "x" belongs to the name itself.
             ("X Ambassadors", "X Ambassadors"),
+            ("Lil Nas X", "Lil Nas X"),
+            ("Lil Nas X ft. Billy Ray Cyrus", "Lil Nas X"),
+            ("Martin Garrix x Bebe Rexha", "Martin Garrix"),
+            ("Marshmello ft. Bastille", "Marshmello"),
+            ("Simon & Garfunkel", "Simon"),
+            ("Hall & Oates", "Hall"),
+            ("Mumford & Sons", "Mumford"),
             ("Aldana Canale", "Aldana Canale"),
         ],
     )

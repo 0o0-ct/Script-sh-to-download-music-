@@ -220,6 +220,69 @@ class TestPlanTrackName(unittest.TestCase):
             "Jon Carlo - Quema Mi Vida",
         )
 
+    def test_plan_track_name_mandatory_cases(self):
+        cases = [
+            # (base, tags, expected_base)
+            ("Skrillex - Summit [Video by Pilerats]",
+             {"title": "Skrillex - Summit [Video by Pilerats]", "artist": "Pilerats"},
+             "Skrillex - Summit"),
+            ("Skrillex - Summit [Video by Pilerats]",
+             {"title": "Skrillex - Summit [Video by Pilerats]", "artist": "Skrillex"},
+             "Skrillex - Summit"),
+            ("Daft Punk - Get Lucky (Live at Coachella 2014)",
+             {"title": "Daft Punk - Get Lucky (Live at Coachella 2014)", "artist": "Daft Punk"},
+             "Daft Punk - Get Lucky"),
+            ("Bebe Rexha - I Got You (Official Music Video)",
+             {"title": "Bebe Rexha - I Got You (Official Music Video)", "artist": "Bebe Rexha - Topic"},
+             "Bebe Rexha - I Got You"),
+            ("Artist - Song (feat. Other Guy)",
+             {"title": "Artist - Song (feat. Other Guy)", "artist": "Artist"},
+             "Artist feat. Other Guy - Song"),
+            ("Artist - Song [feat. Other Guy]",
+             {"title": "Artist - Song [feat. Other Guy]", "artist": "Artist"},
+             "Artist feat. Other Guy - Song"),
+            ("Lil Nas X - Old Town Road (Official Video) ft. Billy Ray Cyrus",
+             {"title": "Lil Nas X - Old Town Road (Official Video) ft. Billy Ray Cyrus", "artist": "Lil Nas X"},
+             "Lil Nas X feat. Billy Ray Cyrus - Old Town Road"),
+            ("Simon & Garfunkel - The Sound of Silence",
+             {"title": "Simon & Garfunkel - The Sound of Silence", "artist": "Simon & Garfunkel"},
+             "Simon & Garfunkel - The Sound of Silence"),
+            ("Hall & Oates - Maneater (Official HD Video)",
+             {"title": "Hall & Oates - Maneater (Official HD Video)", "artist": "Hall & Oates"},
+             "Hall & Oates - Maneater"),
+            ("Mumford & Sons - Little Lion Man (Official Video)",
+             {"title": "Mumford & Sons - Little Lion Man (Official Video)", "artist": "Mumford & Sons"},
+             "Mumford & Sons - Little Lion Man"),
+            ("Drake & Future - Jumpman",
+             {"title": "Drake & Future - Jumpman", "artist": "Drake"},
+             "Drake & Future - Jumpman"),
+            ("Artist - Song [FREE DOWNLOAD] (Prod. by Someone) #shorts",
+             {"title": "Artist - Song [FREE DOWNLOAD] (Prod. by Someone) #shorts", "artist": "Artist"},
+             "Artist - Song"),
+            ("【MV】 YOASOBI - アイドル (Idol) 【Official】",
+             {"title": "【MV】 YOASOBI - アイドル (Idol) 【Official】", "artist": "Ayase"},
+             "YOASOBI - アイドル"),
+            ("Artist - Song | Pilerats",
+             {"title": "Artist - Song | Pilerats", "artist": "Pilerats"},
+             "Artist - Song"),
+            ("Taylor Swift - Shake It Off (Taylor's Version) [Lyric Video]",
+             {"title": "Taylor Swift - Shake It Off (Taylor's Version) [Lyric Video]", "artist": "Taylor Swift"},
+             "Taylor Swift - Shake It Off"),
+            ("(I Can't Get No) Satisfaction",
+             {"title": "(I Can't Get No) Satisfaction", "artist": "The Rolling Stones"},
+             "The Rolling Stones - (I Can't Get No) Satisfaction"),
+            ("Mr. Brightside",
+             {"title": "Mr. Brightside", "artist": "The Killers"},
+             "The Killers - Mr. Brightside"),
+            ("Song (Official Video",
+             {"title": "Song (Official Video", "artist": "Someone"},
+             "Someone - Song"),
+        ]
+        for base, tags, expected in cases:
+            new_base, _, _ = plan_track_name(base, tags)
+            self.assertEqual(new_base, expected,
+                f"plan_track_name({base!r}, {tags!r}) = {new_base!r}, expected {expected!r}")
+
 
 class TestManifestEdgeCases(unittest.TestCase):
     def _write(self, path: Path, content: str = "x") -> None:

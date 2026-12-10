@@ -2486,11 +2486,11 @@ lyrics_common_args() {
 	[[ "$LYRICS_SIDECAR" == "true" ]] && LYRICS_ARGS+=(--sidecar)
 	[[ -n "$LYRICS_EMBED_STYLE" ]] && LYRICS_ARGS+=(--embed-style "$LYRICS_EMBED_STYLE")
 	if ((LYRICS_MIN_CONFIDENCE > 0)); then
-		# LYRICS_MIN_CONFIDENCE stores tenths-of-percent (600 = 60% = 0.6)
-		# Convert to float: 600 -> "0.6"
-		local conf_int=$((LYRICS_MIN_CONFIDENCE / 10))
-		local conf_dec=$((LYRICS_MIN_CONFIDENCE % 10))
-		LYRICS_ARGS+=(--min-confidence "${conf_int}.${conf_dec}")
+		# LYRICS_MIN_CONFIDENCE stores thousandths-of-unity (600 = 60% = 0.600).
+		# Python expects 0.0–1.0: 600 -> "0.600", 1000 -> "1.000".
+		local conf_int=$((LYRICS_MIN_CONFIDENCE / 1000))
+		local conf_dec=$((LYRICS_MIN_CONFIDENCE % 1000))
+		LYRICS_ARGS+=(--min-confidence "$(printf '%d.%03d' "$conf_int" "$conf_dec")")
 	fi
 	if ((LYRICS_OFFSET_MS != 0)); then
 		LYRICS_ARGS+=(--offset-ms "$LYRICS_OFFSET_MS")
@@ -2950,6 +2950,7 @@ menu() {
 		echo -e "  ${CYAN}20)${NC} Organizar biblioteca (plantillas)"
 		echo -e "  ${CYAN}21)${NC} Suscripciones a playlists"
 		echo -e "  ${CYAN}22)${NC} Restablecer valores predeterminados"
+		echo -e "  ${CYAN}23)${NC} Limpiar nombres de una carpeta existente"
 		echo -e "  ${CYAN} 0)${NC} Salir"
 		echo ""
 		read -rp "  Opción: " op || exit 0
@@ -2981,6 +2982,27 @@ menu() {
 		20) menu_organize ;;
 		21) menu_subscriptions ;;
 		22) menu_reset_defaults ;;
+		23)
+			read -rp "  Carpeta a limpiar (Enter=$(destination_display)): " cn_dir || continue
+			cn_dir="$(trim_input "$(strip_wrapping_quotes "$cn_dir")")"
+			[[ -z "$cn_dir" ]] && cn_dir="$(destination_display)"
+			if [[ ! -d "$cn_dir" ]]; then
+				echo -e "  ${RED}✘ Carpeta no encontrada: $cn_dir${NC}"
+				sleep 1.5
+				continue
+			fi
+			local cn_dry=false
+			read -rp "  ¿Modo simulación (solo previsualizar)? (s/N): " cn_dry_ans || continue
+			case "${cn_dry_ans,,}" in
+			s | si | sí | y | yes) cn_dry=true ;;
+			*) cn_dry=false ;;
+			esac
+			local -a cn_args=()
+			$cn_dry && cn_args+=(--dry-run)
+			echo -e "  ${YELLOW}⚙${NC} Limpiando nombres en: $cn_dir${cn_dry:+ (simulación)}"
+			py_core clean-names "$cn_dir" "${cn_args[@]+"${cn_args[@]}"}" || true
+			pause_enter
+			;;
 		0)
 			save_config
 			echo -e "\n  ${GREEN}¡Hasta luego!${NC}\n"
@@ -4012,14 +4034,6 @@ status_label() {
 	esac
 }
 
-# Postproceso común: verificación real → metadatos → letras. Usa session.final.
-# @brief Verifica la integridad y aplica metadatos y letras a lo descargado.
-# @param $1 Manifiesto de sesión final (JSON Lines).
-# @param $2 Carpeta de destino.
-# @param $3 Archivo de historial de descargas.
-# @param $4 Directorio de trabajo de la sesión.
-# @return 0 siempre (los errores parciales se reflejan en las variables JOB_*).
-# @side-effects Modifica los metadatos y las letras de los archivos descargados.# ═══════════════════════════════════════════════════════════════
 #  LIMPIEZA DE NOMBRES DE ARCHIVO
 # ═══════════════════════════════════════════════════════════════
 # Renombra archivos de audio eliminando basura de YouTube del nombre:
@@ -4048,7 +4062,14 @@ clean_filenames() {
 	done
 	py_core clean-names "$dest" ${manifest_args[@]+"${manifest_args[@]}"} || true
 }
-
+# Postproceso común: verificación real → metadatos → letras. Usa session.final.
+# @brief Verifica la integridad y aplica metadatos y letras a lo descargado.
+# @param $1 Manifiesto de sesión final (JSON Lines).
+# @param $2 Carpeta de destino.
+# @param $3 Archivo de historial de descargas.
+# @param $4 Directorio de trabajo de la sesión.
+# @return 0 siempre (los errores parciales se reflejan en las variables JOB_*).
+# @side-effects Modifica los metadatos y las letras de los archivos descargados.
 post_process_session() {
 	local session_final="${1-}" dest="${2-}" archive="${3-}" workdir="${4-}"
 	local verified="$workdir/session.verified" failed="$workdir/session.failed"
@@ -5777,6 +5798,9 @@ Uso: $(basename "$0") [opción | URL [carpeta_destino]]
   --completions <shell>  imprime autocompletado (bash|zsh|fish), sin instalar nada
   --queue-run            procesa la cola de descargas sin menús
   --check-deps           fuerza verificación completa de dependencias (ignora caché)
+  --clean-names <carpeta> [--dry-run]
+                         limpia nombres de archivos en una carpeta existente
+                         (quita basura de YouTube, reescribe manifiestos)
   --version              muestra la versión
   --help                 esta ayuda
 
@@ -5790,7 +5814,7 @@ EOF
 # Imprime un script de autocompletado para la shell indicada. No instala nada.
 print_completions() {
 	local shell="${1-}" flags subs=""
-	flags="--dry-run --verbose --debug --history --clear-history --doctor --report --queue-run --check-deps --add --enqueue --batch --proxy --update-ytdlp --completions --version --help -V -h -q -j --quality --jobs --no-lyrics --cookies-from-browser --cookies"
+	flags="--dry-run --verbose --debug --history --clear-history --doctor --report --queue-run --check-deps --add --enqueue --batch --proxy --clean-names --update-ytdlp --completions --version --help -V -h -q -j --quality --jobs --no-lyrics --cookies-from-browser --cookies"
 	subs="clean-names fix-metadata lyrics lyrics-manage lyrics-overrides queue state-db library doctor playlist subscriptions post-process detect-url verify-session merge-sessions classify-log organize repair normalize convert dashboard"
 	case "$shell" in
 	bash)
@@ -5970,6 +5994,7 @@ main() {
 	--add | --enqueue) ;;
 	--history | --clear-history) ;;
 	--batch | --proxy) ;;
+	--clean-names) ;;
 	-q | --quality | -j | --jobs | --no-lyrics | --cookies-from-browser | --cookies) ;;
 	*)
 		if is_http_url "${1-}"; then
@@ -6036,6 +6061,23 @@ main() {
 			return 2
 		fi
 		py_core queue add "$@" --dest "$LAST_DOWNLOAD_FOLDER" || return 1
+		return 0
+	fi
+
+	# --clean-names <carpeta> [--dry-run]: limpia nombres de una carpeta ya existente.
+	if [[ "${1-}" == "--clean-names" ]]; then
+		shift || true
+		local -a cn_args=()
+		[[ "${1-}" == "--dry-run" ]] && cn_args+=(--dry-run) && shift || true
+		[[ -n "${1-}" ]] || { echo "Falta la carpeta para --clean-names" >&2; usage >&2; return 2; }
+		init_runtime_dirs
+		load_config || true
+		if ! install_deps; then
+			echo -e "\n${RED}No se pudo iniciar OtterRip: faltan dependencias.${NC}\n"
+			return 1
+		fi
+		echo -e "  ${YELLOW}⚙${NC} Limpiando nombres en: ${1-}"
+		py_core clean-names "${1-}" "${cn_args[@]+"${cn_args[@]}"}" || true
 		return 0
 	fi
 

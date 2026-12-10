@@ -33,6 +33,8 @@ import re
 from pathlib import Path
 
 from otterrip_core.query_clean import (
+    _ARTIST_TOPIC_RE,
+    _ARTIST_VEVO_RE,
     clean_artist_keep_collabs,
     clean_title,
     is_suspicious_artist,
@@ -278,6 +280,44 @@ def plan_track_name(base: str, tags: dict[str, str] | None = None) -> tuple[str,
         fallback = _collapse_repeated_artist(clean_artist_keep_collabs(fn_artist))
         if fallback and not is_suspicious_artist(fallback):
             artist = fallback
+
+    # ── Título manda sobre la etiqueta ──────────────────────────────
+    # Si el texto a la izquierda de " - " en el título coincide (sin
+    # acentos ni mayúsculas) con la etiqueta de artista (quitando " - Topic"
+    # y VEVO) o con el artista ya resuelto, ese texto es el artista TAL CUAL
+    # se escribió (conserva "&") y se elimina del título.  Esto arregla
+    # Simon & Garfunkel, Hall & Oates, Mumford & Sons, Years & Years.
+    # Si la etiqueta es el canal subidor (p. ej. "Pilerats") y su nombre no
+    # aparece en la parte izquierda del título, el artista es la parte
+    # izquierda y el título la derecha.
+    # Si la parte izquierda EMPIEZA por el artista de la etiqueta y añade
+    # colaboradores ("Drake & Future - Jumpman" con etiqueta "Drake"),
+    # el artista es la parte izquierda completa.
+    if artist and clean_t and " - " in clean_t:
+        left, _, right = clean_t.partition(" - ")
+        left = left.strip()
+        right = right.strip()
+        if left and right:
+            # Comparar contra la etiqueta RAW (antes de clean_artist_keep_collabs,
+            # que convierte "&" en ", ") tras quitar sufijos de canal.
+            raw_artist_tag = (tags.get("artist") or "").strip()
+            tag_clean = _ARTIST_TOPIC_RE.sub("", raw_artist_tag)
+            tag_clean = _ARTIST_VEVO_RE.sub("", tag_clean).strip()
+            norm_left = normalize_unicode(left)
+            norm_tag = normalize_unicode(tag_clean) if tag_clean else normalize_unicode(artist)
+            # Caso 1: la izquierda es exactamente la etiqueta de artista
+            if norm_left == norm_tag:
+                artist = left  # conserva "&" tal cual escrito
+                clean_t = right
+            # Caso 2: la izquierda empieza por el artista + colaboradores
+            elif norm_left.startswith(norm_tag) and len(norm_left) > len(norm_tag):
+                artist = left  # parte izquierda completa (con colaboradores)
+                clean_t = right
+            # Caso 3: la etiqueta es un canal subidor (uploader) que no aparece
+            # en la izquierda del título → la izquierda ES el artista.
+            elif norm_tag and norm_tag not in norm_left and norm_left not in norm_tag:
+                artist = left
+                clean_t = right
 
     # "Artist - Artist - Song" → "Song"; "Artist - Song" → "Song".
     if artist and clean_t:
